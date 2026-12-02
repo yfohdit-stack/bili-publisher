@@ -3,8 +3,11 @@
 
 用法：python3 tests/verify_ui_v103.py [base_url]
 """
+import atexit
+import json
 import os
 import sys
+import urllib.request
 
 from playwright.sync_api import sync_playwright
 
@@ -13,6 +16,25 @@ TOKEN = "uitoken123"
 
 ok = fail = 0
 errors = []
+
+
+def _set_web_auth(enabled: bool) -> None:
+    """直接走接口改鉴权开关（?token= 对接口同样有效）。"""
+    req = urllib.request.Request(
+        BASE + "/api/config?token=" + TOKEN, method="POST",
+        data=json.dumps({"web_auth": {"enabled": bool(enabled)}}).encode("utf-8"),
+        headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=10).read()
+
+
+# F 段会把访问鉴权打开。记下原值，进程退出时务必恢复——否则被测实例会被锁在门外，
+# 下次再跑这个脚本（或用户自己打开页面）就是一片 401。
+try:
+    _prev_enabled = bool((((json.load(urllib.request.urlopen(
+        BASE + "/api/bootstrap", timeout=15)).get("config") or {}).get("web_auth") or {}).get("enabled")))
+except Exception:
+    _prev_enabled = False
+atexit.register(_set_web_auth, _prev_enabled)
 
 
 def chk(name, cond, extra=""):
@@ -26,7 +48,10 @@ def chk(name, cond, extra=""):
 
 
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
+    # Chromium 位置随机器而异（/usr/local/bin 或 /usr/bin），都没有就交给 Playwright 自带的
+    chrome = next((c for c in ("/usr/local/bin/chromium", "/usr/bin/chromium") if os.path.exists(c)), None)
+    b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"]) if chrome \
+        else p.chromium.launch(args=["--no-sandbox"])
     ctx = b.new_context(viewport={"width": 1600, "height": 1000})
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))

@@ -677,12 +677,21 @@ def get_task(task_id: str) -> Optional[Dict[str, Any]]:
     return row_to_task(row) if row else None
 
 
-def list_tasks(limit: int = 200) -> List[Dict[str, Any]]:
+def list_tasks(limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    """全部任务，按创建时间倒序；传 limit 才截断。
+
+    默认不设上限。队列页、bootstrap、一键清理已完成、稿件按 bvid 匹配、
+    自动投稿的「源文件已变化」复核都从这里取全量任务——v120 之前写死
+    LIMIT 200，队列超过 200 条后更早的任务在界面里消失，上面这些逻辑
+    也只能看到最近 200 条。/api/tasks 有指纹缓存，轮询不会反复查表序列化。
+    """
+    sql = "SELECT * FROM tasks ORDER BY created_at DESC"
+    args: List[Any] = []
+    if limit:
+        sql += " LIMIT ?"
+        args = [int(limit)]
     with _lock:
-        conn = connect()
-        rows = conn.execute(
-            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
+        rows = connect().execute(sql, args).fetchall()
     return [row_to_task(r) for r in rows]
 
 

@@ -81,7 +81,7 @@ css = read("web/style.css")
 print("\n[1] 版本号与静态资源")
 server = importlib.import_module("app.server")
 tag = server.APP_VERSION.lstrip("v").replace(".", "")
-check("APP_VERSION = v119", server.APP_VERSION == "v119", server.APP_VERSION)
+check("APP_VERSION 不低于 v119", int(server.APP_VERSION.lstrip("v").split(".")[0]) >= 119, server.APP_VERSION)
 check("静态资源 ?v=119（css/js）", f"style.css?v={tag}" in html and f"app.js?v={tag}" in html)
 
 # ---------------------------------------------------------------- 2. 语法
@@ -188,6 +188,13 @@ hay = html + "\n" + js
 unused = sorted(c for c in classes if not re.search(r"(?<![\w-])" + re.escape(c) + r"(?![\w-])", hay))
 check("CSS 没有新的无引用 class", set(unused) <= {"lv-error", "lv-success", "lv-warn"}, "、".join(unused))
 
+# 过时的 UI 回归脚本已删除（断言早期概览条 / ?v=104，对当前页面必然失败）
+gone_ui = [f for f in ("verify_ui_v89.py", "verify_ui_v90.py", "verify_ui_v96.py")
+           if os.path.exists(os.path.join(BASE, "tests", f))]
+check("过时 UI 回归脚本已清理", not gone_ui, "、".join(gone_ui))
+check("现行 UI 回归脚本齐全", all(os.path.exists(os.path.join(BASE, "tests", f))
+                                 for f in ("verify_ui_v103.py", "verify_ui_v116.py", "verify_ui_v117.py")))
+
 # ---------------------------------------------------------------- 6. 页面能正常下发
 print("\n[6] 页面下发")
 server._account = lambda force=False: {"logged_in": False, "mid": 0, "uname": ""}
@@ -196,13 +203,13 @@ partitions = importlib.import_module("app.partitions")
 partitions.load = lambda cfg: [(21, "日常")]
 client = server.app.test_client()
 page = client.get("/").get_data().decode("utf-8")
-check("/ 下发 index.html 且引用 v119 资源", f"app.js?v={tag}" in page and f"style.css?v={tag}" in page)
+check("/ 下发 index.html 且资源版本号与 APP_VERSION 一致", f"app.js?v={tag}" in page and f"style.css?v={tag}" in page)
 check("/ 下发的页面不含顶栏品牌块", "brand-mark" not in page)
 r = client.get("/static/app.js")
 check("/static/app.js 200", r.status_code == 200 and b"localSchedule" in r.data)
 r = client.get("/api/bootstrap")
 body = r.get_json() or {}
-check("/api/bootstrap 正常且版本 v119", body.get("version") == "v119", str(body.get("version")))
+check("/api/bootstrap 正常且版本不低于 v119", int(str(body.get("version")).lstrip("v").split(".")[0]) >= 119, str(body.get("version")))
 
 print("\n" + "=" * 56)
 print(f"通过 {len(PASS)} 项，失败 {len(FAIL)} 项")

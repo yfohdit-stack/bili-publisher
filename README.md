@@ -230,6 +230,6 @@ Token 模式用 `?token=你的token` 重新打开；Basic 模式在浏览器弹�
 
 ## 目录说明
 
-- `docs/CHANGELOG.md`：v98 → v117 的演进与关键设计（24h 封禁状态机、自动续投、Webhook、Web 鉴权、单通道、录播自动投稿等）
+- `docs/CHANGELOG.md`：v98 → v120 的演进与关键设计（24h 封禁状态机、自动续投、Webhook、Web 鉴权、单通道、录播自动投稿等）
 - `docs/V103-webhook-auth.md`：v103 设计与实现说明（Webhook 通知、Web 访问鉴权、定时阈值修正）
-- `tests/`：离线断言脚本（v106~v117 各版本回归 + 自动投稿专项），覆盖额度判定、节流、缓存、UI 状态机、Webhook、鉴权、录播归档等，不访问 B站接口
+- `tests/`：回归断言脚本，改完代码跑一遍最新的几个即可。离线的 `verify_v*.py`（v96 ~ v120 各版本回归 + 自动投稿 / 节流 / 缓存专项）覆盖额度判定、节流、缓存、Webhook、鉴权、录播归档等，不访问 B站接口；`verify_ui_v103 / v116 / v117.py` 用 Playwright 真开浏览器点页面，需要先 `python run.py` 起服务（默认连 5277 端口）
