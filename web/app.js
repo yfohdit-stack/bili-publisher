@@ -1074,11 +1074,6 @@
     return "err";
   };
 
-  function fmtCount(n) {
-    n = Number(n) || 0;
-    if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, "") + "万";
-    return String(n);
-  }
 
   async function loadArchives(page) {
     state.archPage = Math.max(1, page || state.archPage || 1);
@@ -1161,8 +1156,6 @@
     const w = when ? (when.getMonth() + 1) + "/" + when.getDate() + " " +
       String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0") : "";
     const stateText = it.state_label || (it.state === 0 ? "已发布" : "状态 " + it.state);
-    const st = it.stat || {};
-    const hasStat = (st.view || st.like || st.reply);
     const partLabel = it.tid ? partName(it.tid) : "";
     const isSelf = !!it.is_only_self;
     return '<div class="task arch-row">' +
@@ -1180,7 +1173,6 @@
           (it.bvid ? '<button type="button" class="bvid-copy" data-copy-bvid="' + esc(it.bvid) + '" title="点击复制 BV 号">' + esc(it.bvid) + '</button>' : "") +
           (isSelf && !/仅自己/.test(it.state_label || "") ? '<span class="tag-self">仅自己可见</span>' : "") +
         "</div>" +
-        (hasStat ? '<div class="arch-stats"><span>▶ ' + fmtCount(st.view) + '</span><span>👍 ' + fmtCount(st.like) + '</span><span>💬 ' + fmtCount(st.reply) + '</span></div>' : "") +
         (it.reject_reason ? '<div class="arch-reject" title="' + esc(it.reject_reason) + '">退回原因：' + esc(it.reject_reason) + '</div>' : "") +
         '<div class="task-actions">' +
           (it.aid ? '<button type="button" class="ghost-btn" data-edit="' + it.aid + '">编辑</button>' : "") +

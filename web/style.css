@@ -2553,14 +2553,6 @@ body[data-view="archive"] .task:hover {
   border-color: var(--info);
   background: var(--info-soft);
 }
-.arch-stats {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-}
 .arch-reject {
   font-size: 11.5px;
   color: var(--red);
