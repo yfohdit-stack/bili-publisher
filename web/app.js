@@ -676,19 +676,21 @@
 
   /* ---------------------------------------------------------- 顶栏 */
   function renderAccount() {
-    const a = state.account || {};
     const box = $("accountBox");
-    if (a.logged_in) {
-      box.className = "account";
-      const ini = esc((a.uname || "?").slice(0, 1));
-      box.innerHTML =
-        (a.face ? '<img src="/api/proxy/cover?u=' + encodeURIComponent(a.face) + '" alt="" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\'"><span class="avatar-fallback" style="display:none">' + ini + "</span>"
-                : '<span class="avatar-fallback">' + ini + "</span>") +
-        '<span class="name">' + esc(a.uname || "已登录") + "</span>" +
-        '<span class="dot"></span>';
-    } else {
-      box.className = "account off";
-      box.innerHTML = '<span class="avatar-fallback">?</span><span class="name">未登录</span><span class="dot off"></span>';
+    if (box) {
+      const a = state.account || {};
+      if (a.logged_in) {
+        box.className = "account";
+        const ini = esc((a.uname || "?").slice(0, 1));
+        box.innerHTML =
+          (a.face ? '<img src="/api/proxy/cover?u=' + encodeURIComponent(a.face) + '" alt="" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\'"><span class="avatar-fallback" style="display:none">' + ini + "</span>"
+                  : '<span class="avatar-fallback">' + ini + "</span>") +
+          '<span class="name">' + esc(a.uname || "已登录") + "</span>" +
+          '<span class="dot"></span>';
+      } else {
+        box.className = "account off";
+        box.innerHTML = '<span class="avatar-fallback">?</span><span class="name">未登录</span><span class="dot off"></span>';
+      }
     }
     renderLoginState();
   }
@@ -3168,7 +3170,6 @@
       });
     }
     $("btnSettings").addEventListener("click", openDrawer);
-    $("accountBox").addEventListener("click", openDrawer);
     $("btnCloseDrawer").addEventListener("click", closeDrawer);
     $("drawerMask").addEventListener("click", closeDrawer);
     $("btnSaveSettings").addEventListener("click", saveSettings);
