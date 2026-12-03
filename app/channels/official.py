@@ -16,7 +16,8 @@ from .. import quota
 COVER_TIMEOUT = 90      # 封面上传卡住时的超时
 SUBMIT_TIMEOUT = 90     # 稿件提交卡住时的超时
 STALL_TIMEOUT = 180     # 进度停滞多久就放弃本轮（秒）
-START_TIMEOUT = 1500    # 整条上传链路的兜底超时（25 分钟）
+START_TIMEOUT = 1500    # 整条上传链路的兜底下限（25 分钟）
+MIN_UPLOAD_MBPS = 6.0   # 兜底超时按「最慢可接受速度」估算：总量 / 6 MB/s
 
 # B站实际还提供海外上传线路，但 bilibili-api 的 Lines 枚举只写了 bda2/bldsa/qn/ws。
 # 这里把海外线路注册成自定义线路字典（os/upcdn/probe_version 三个字段与库内格式一致）。
@@ -172,6 +173,9 @@ async def _publish(task: Dict[str, Any], cfg: Dict[str, Any],
         except OSError:
             page_sizes[pg.path] = 0
     total_bytes = sum(page_sizes.values()) or 1
+    # 兜底超时按总量估算：44 GB 级别的场次在 6 MB/s 也要 2 小时以上，
+    # 固定 25 分钟会在大稿跑到半途就被掐断、换备用线路整条重传，永远传不完。
+    start_timeout = max(START_TIMEOUT, int(total_bytes / 1048576 / MIN_UPLOAD_MBPS) + 300)
     chunks: Dict[str, Dict[str, Any]] = {}
     marks: List[Tuple[float, int]] = []   # (时间, 已传字节)，用于算瞬时速度
     state = {"pages_seen": 0, "done_bytes": 0}
@@ -299,7 +303,7 @@ async def _publish(task: Dict[str, Any], cfg: Dict[str, Any],
         up = uploader if line_obj is None else _bind(
             vu.VideoUploader(pages, meta, cred, cover=cover, line=line_obj))
         _wrap_timeouts(up)
-        return await asyncio.wait_for(_run_with_stall_watch(up), START_TIMEOUT)
+        return await asyncio.wait_for(_run_with_stall_watch(up), start_timeout)
 
     try:
         result = await _start(None)

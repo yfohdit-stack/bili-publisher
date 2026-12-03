@@ -73,7 +73,7 @@ print("\n[1] 版本号与静态资源")
 server = importlib.import_module("app.server")
 tag = server.APP_VERSION.lstrip("v").replace(".", "")
 html = read("web/index.html")
-check("APP_VERSION = v120", server.APP_VERSION == "v120", server.APP_VERSION)
+check("APP_VERSION 不低于 v120", int(server.APP_VERSION.lstrip("v").split(".")[0]) >= 120, server.APP_VERSION)
 check("index.html 静态资源 ?v= 与 APP_VERSION 一致",
       f"style.css?v={tag}" in html and f"app.js?v={tag}" in html, tag)
 check("index.html 没有残留旧版本号", not re.search(r"\?v=\d+", html.replace(f"?v={tag}", "")))
@@ -138,7 +138,8 @@ check("/api/tasks 条目字段完整（source/files/desc 仍在）",
 r = client.get("/api/bootstrap")
 body = r.get_json() or {}
 check(f"/api/bootstrap tasks 下发全部 {TOTAL} 条", len(body.get("tasks") or []) == TOTAL, len(body.get("tasks") or []))
-check("/api/bootstrap 版本 v120", body.get("version") == "v120", str(body.get("version")))
+check("/api/bootstrap 版本不低于 v120",
+      int(str(body.get("version")).lstrip("v").split(".")[0]) >= 120, str(body.get("version")))
 
 
 # ------------------------------------------------------ 4. 被上限连累的逻辑

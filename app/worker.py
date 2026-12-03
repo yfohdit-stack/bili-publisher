@@ -51,7 +51,8 @@ STAGE_MIN_DELTA = 0.01     # 或进度至少涨 1%
 _NUM = re.compile(r"\d+(?:\.\d+)?")
 
 # 卡死看门狗：uploading 状态超过这么久没有任何进度更新即判僵死。
-# 取值高于 official.START_TIMEOUT(25 分钟)，官方通道不会误伤。
+# v121 起 official 的总时限改为按体积估算（大稿可达数小时），这里判的是
+# 「updated_at 多久没动」——只要上传还在推进就会被刷新，不会误伤大稿。
 STUCK_TIMEOUT = 30 * 60
 WATCHDOG_INTERVAL = 60
 

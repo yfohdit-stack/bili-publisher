@@ -167,9 +167,11 @@ dead = [".view-switch", ".vs-btn", ".lg-who", ".log-card.folded", ".rail-mini", 
         ".advanced[hidden]"]
 left = [d for d in dead if d in css]
 check("CSS 已删：无引用的选择器", not left, "、".join(left))
-n_root, n_dark = css.count(":root {"), css.count('[data-theme="dark"] {')
-check("CSS 已删：被覆盖的首个 :root 色板与 v70 深色变量块", n_root == 2 and n_dark == 1,
-      f"root={n_root} dark={n_dark}")
+# v121 起追加了「视觉美化增强层」，会再带一份 :root / [data-theme="dark"] 色板，
+# 所以不再按块数判定，改为直接确认 v70 遗留变量已彻底消失。
+check("CSS 已删：v70 遗留色板变量（--txt / #f3f5f9 / #7b8494）",
+      "#f3f5f9" not in css.lower() and "#7b8494" not in css.lower()
+      and "--txt:" not in css)
 check("CSS 已删：重复的 [hidden] 兜底", css.count("[hidden] { display: none !important; }") == 1)
 gone_vars = ["--accent", "--accent-soft", "--brand-hover", "--brand-ink", "--danger", "--danger-soft",
              "--run", "--run-soft", "--on-brand", "--txt", "--fs-xs", "--fs-sm", "--fs-base", "--fs-md",

@@ -1849,3 +1849,421 @@ body[data-view="queue"] .task .thumb {
 .view-autopost .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .view-autopost .head-actions { display: flex; gap: 8px; }
 
+
+/* ==========================================================================
+   Studio 2.0 · 视觉美化增强层
+   --------------------------------------------------------------------------
+   保留全部原有 DOM ID / 类名与语义状态，全面提升质感、光影、微交互与深浅色一致性。
+   ========================================================================== */
+
+:root {
+  --bg: #F5F4F0;
+  --surface: #FFFFFF;
+  --surface-2: #FAF9F6;
+  --surface-3: #EFECE6;
+  --line: #E7E3DC;
+  --line-strong: #D5CFC5;
+  --sh-1: 0 1px 2px rgba(24, 22, 18, .04), 0 2px 6px rgba(24, 22, 18, .03);
+  --sh-2: 0 8px 24px rgba(24, 22, 18, .07), 0 2px 6px rgba(24, 22, 18, .04);
+  --sh-3: 0 22px 54px rgba(24, 22, 18, .16), 0 6px 16px rgba(24, 22, 18, .08);
+  --brand-grad: linear-gradient(135deg, #FF759F 0%, #E04077 55%, #C93066 100%);
+  --brand-glow: 0 6px 18px rgba(224, 64, 119, .24);
+}
+
+[data-theme="dark"] {
+  --bg: #101114;
+  --surface: #181A1F;
+  --surface-2: #1F2128;
+  --surface-3: #272A32;
+  --line: #2B2E37;
+  --line-strong: #3B3F4B;
+  --rail-bg: #0B0C0E;
+  --rail-line: #1E2026;
+  --brand-glow: 0 6px 20px rgba(251, 114, 153, .22);
+}
+
+/* 1. 细腻氛围画布与排版 */
+body {
+  background:
+    radial-gradient(960px 460px at 14% -6%, rgba(251, 114, 153, .08) 0%, transparent 64%),
+    radial-gradient(840px 420px at 96% -4%, rgba(43, 98, 168, .06) 0%, transparent 60%),
+    var(--bg);
+  background-attachment: fixed;
+}
+[data-theme="dark"] body {
+  background:
+    radial-gradient(960px 460px at 14% -6%, rgba(251, 114, 153, .11) 0%, transparent 62%),
+    radial-gradient(840px 420px at 96% -4%, rgba(109, 211, 245, .08) 0%, transparent 58%),
+    var(--bg);
+}
+
+.view-head {
+  margin: 0 0 20px;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1.8px;
+  color: var(--brand);
+}
+.eyebrow::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-grad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent);
+}
+.view-title {
+  margin: 8px 0 0;
+  font-size: clamp(24px, 2.4vw, 30px);
+  font-weight: 700;
+  letter-spacing: -.025em;
+  line-height: 1.25;
+}
+.view-sub {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.68;
+}
+
+/* 2. 左侧深色导航栏（Rail） */
+.rail {
+  background:
+    radial-gradient(240px 180px at 20% 0%, rgba(251, 114, 153, .10) 0%, transparent 70%),
+    var(--rail-bg);
+  box-shadow: inset -1px 0 0 var(--rail-line);
+}
+.rail-logo {
+  box-shadow: var(--brand-glow), inset 0 1px 0 rgba(255, 255, 255, .28);
+  transition: transform var(--tr-fast), box-shadow var(--tr-fast);
+}
+.rail-brand:hover .rail-logo {
+  transform: translateY(-1px) scale(1.03);
+}
+.rail-item {
+  border-radius: 10px;
+  padding: 9.5px 12px;
+  transition: background var(--tr-fast), color var(--tr-fast), transform var(--tr-fast);
+}
+.rail-item:hover {
+  background: rgba(255, 255, 255, .07);
+}
+.rail-item.active {
+  background: linear-gradient(90deg, rgba(251, 114, 153, .18) 0%, rgba(251, 114, 153, .06) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+.rail-item.active::before {
+  width: 3.5px;
+  height: 20px;
+  box-shadow: 0 0 10px rgba(251, 114, 153, .65);
+}
+.rail-badge {
+  transition: transform var(--tr-fast), background var(--tr-fast);
+}
+.rail-item.active .rail-badge {
+  background: rgba(251, 114, 153, .26);
+  color: #FF8FB0;
+}
+.rail-account {
+  border: 1px solid rgba(255, 255, 255, .06);
+  background: rgba(255, 255, 255, .04);
+  transition: background var(--tr-fast), border-color var(--tr-fast);
+}
+.rail-account:hover {
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .12);
+}
+
+/* 3. 顶栏与胶囊 */
+.topbar {
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: saturate(180%) blur(16px);
+}
+[data-theme="dark"] .topbar {
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+.quota-chip,
+.account,
+.icon-btn {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .03);
+  transition: border-color var(--tr-fast), background var(--tr-fast), box-shadow var(--tr-fast), transform var(--tr-fast);
+}
+.quota-chip:hover,
+.account:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--sh-1);
+}
+.quota-chip .bar {
+  background: var(--surface-3);
+}
+.quota-chip .bar i {
+  background: var(--brand-grad);
+  transition: width .35s ease;
+}
+.quota-chip.warn .bar i { background: linear-gradient(90deg, #F59E0B, #D97706); }
+.quota-chip.danger .bar i { background: linear-gradient(90deg, #F87171, #DC2626); }
+
+/* 4. 概览指标卡片 */
+.si {
+  position: relative;
+  overflow: hidden;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh-1);
+  transition: border-color var(--tr-fast), box-shadow var(--tr-fast), transform var(--tr-fast);
+}
+.si[data-act]:not([data-act=""]):hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--brand) 55%, var(--line));
+  box-shadow: var(--sh-2);
+}
+.si-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.si .n {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+/* 5. 卡片与新建投稿工作台 */
+.card {
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-1);
+  border-color: var(--line);
+}
+.card:hover {
+  box-shadow: var(--sh-2);
+}
+.card-head {
+  padding: 15px 20px;
+}
+.card-title {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+.compose-body {
+  padding: 18px 20px 20px;
+}
+
+.segment {
+  padding: 3px;
+  border-radius: 10px;
+}
+.segment button {
+  border-radius: 7px;
+  transition: background var(--tr-fast), color var(--tr-fast), box-shadow var(--tr-fast);
+}
+
+.dropzone {
+  position: relative;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 14px;
+  padding: 24px 18px;
+  background:
+    radial-gradient(360px 140px at 50% 0%, color-mix(in srgb, var(--pink) 6%, transparent), transparent 72%),
+    var(--surface-2);
+  transition: border-color var(--tr-fast), background var(--tr-fast), box-shadow var(--tr-fast), transform var(--tr-fast);
+}
+.dropzone:hover,
+.dropzone:focus-visible,
+.dropzone.drag {
+  border-color: var(--pink);
+  background:
+    radial-gradient(360px 160px at 50% 0%, color-mix(in srgb, var(--pink) 13%, transparent), transparent 76%),
+    var(--pink-soft);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--pink) 10%, transparent);
+}
+.dropzone.drag {
+  transform: scale(1.006);
+}
+.dropzone .dz-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh-1);
+  margin: 0 auto 10px;
+  transition: transform var(--tr-fast), border-color var(--tr-fast), box-shadow var(--tr-fast);
+}
+.dropzone:hover .dz-icon,
+.dropzone.drag .dz-icon {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--pink) 45%, var(--line));
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--pink) 18%, transparent);
+}
+.dropzone .dz-main {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.input,
+.select,
+.textarea,
+.tag-box {
+  border-radius: 10px;
+  transition: border-color var(--tr-fast), box-shadow var(--tr-fast), background-color var(--tr-fast);
+}
+.input:focus,
+.select:focus,
+.textarea:focus,
+.tag-box:focus-within {
+  border-color: var(--pink);
+  box-shadow: var(--ring);
+}
+
+.cover-preview {
+  border-radius: 10px;
+  border-style: dashed;
+  border-color: var(--line-strong);
+  transition: border-color var(--tr-fast), transform var(--tr-fast);
+}
+.cover-preview[style*="background-image"] {
+  border-style: solid;
+  border-color: var(--line);
+}
+
+.compose .primary-btn,
+#btnSaveEdit,
+#btnSaveSettings,
+#apSave,
+#btnGoCompose {
+  background: var(--brand-grad);
+  box-shadow: var(--brand-glow), inset 0 1px 0 rgba(255, 255, 255, .22);
+  border-radius: 11px;
+  transition: filter var(--tr-fast), transform var(--tr-fast), box-shadow var(--tr-fast);
+}
+.compose .primary-btn:hover:not(:disabled),
+#btnSaveEdit:hover:not(:disabled),
+#btnSaveSettings:hover:not(:disabled),
+#apSave:hover:not(:disabled),
+#btnGoCompose:hover:not(:disabled) {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(201, 48, 102, .32), inset 0 1px 0 rgba(255, 255, 255, .25);
+}
+.compose .primary-btn:active:not(:disabled),
+#btnSaveEdit:active:not(:disabled),
+#btnSaveSettings:active:not(:disabled),
+#apSave:active:not(:disabled),
+#btnGoCompose:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+/* 6. 队列、全部稿件、模板与自动投稿 */
+.task {
+  transition: background var(--tr-fast), border-color var(--tr-fast), box-shadow var(--tr-fast);
+}
+.task:hover {
+  background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+}
+body[data-view="queue"] .task:hover,
+body[data-view="archive"] .task:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--sh-1);
+}
+.task .thumb {
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06);
+}
+.progress {
+  background: var(--surface-3);
+}
+.progress i {
+  background: var(--brand-grad);
+}
+
+.empty .ico {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--pink) 6%, transparent), var(--sh-1);
+}
+
+.view-templates .tpl-row,
+.ap-rule {
+  transition: border-color var(--tr-fast), box-shadow var(--tr-fast), background var(--tr-fast);
+}
+.view-templates .tpl-row:hover,
+.ap-rule:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--sh-1);
+}
+
+/* 7. 运行日志终端化 */
+.view-logs .log-card .logbox {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  padding: 14px 16px;
+}
+[data-theme="dark"] .view-logs .log-card .logbox {
+  background: #131418;
+  border-color: var(--line);
+}
+.logbox .lg {
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: background 100ms ease;
+}
+.logbox .lg:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.logbox .ts {
+  color: var(--muted);
+  opacity: .78;
+}
+
+/* 8. 抽屉、弹窗、Toast 与深浅色细节修复 */
+.drawer-mask,
+.modal-mask {
+  backdrop-filter: blur(4px);
+}
+.drawer {
+  box-shadow: var(--sh-3);
+}
+.modal {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-3);
+}
+.save-bar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 0%, transparent), var(--bg) 45%);
+}
+.suggest {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.suggest-item:hover,
+.suggest-item:focus {
+  background: var(--surface-2);
+}
+.qr-box {
+  background: var(--surface);
+  border-color: var(--line);
+}
+.qr-note {
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.pg-jump {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.edit-bvid {
+  color: var(--muted);
+}
+.toast {
+  border: 1px solid rgba(255, 255, 255, .12);
+  box-shadow: var(--sh-3);
+}
