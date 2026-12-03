@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,13 +18,85 @@ UA = (
 )
 
 
+def _bili_headers(url: str, cookie: str = "", referer: str = "https://www.bilibili.com/",
+                  extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    headers = {
+        "User-Agent": UA,
+        "Referer": referer,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    if "member.bilibili.com" in url:
+        headers["Origin"] = "https://member.bilibili.com"
+    if cookie:
+        headers["Cookie"] = cookie
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def http_raw(url: str, method: str = "GET", cookie: str = "", timeout: int = 15,
+             referer: str = "https://www.bilibili.com/", data: Optional[bytes] = None,
+             extra_headers: Optional[Dict[str, str]] = None, retries: int = 3) -> str:
+    """带 Chrome TLS 指纹（curl_cffi）与 412/429 退避重试的 B站 HTTP 请求封装。
+
+    member.bilibili.com 的 WAF 对机房 IP 会按「突发频率」判定 412，且被判后有一段
+    冷却窗口——窗口内换任何指纹都照样 412。所以重试退避必须拉长（1.5s→5s→18s），
+    给冷却让路，而不是密集重打把窗口越拖越长。
+    """
+    headers = _bili_headers(url, cookie=cookie, referer=referer, extra=extra_headers)
+    last_exc: Optional[Exception] = None
+    backoff = (1.5, 5.0, 18.0)
+    for attempt in range(retries + 1):
+        try:
+            try:
+                from curl_cffi import requests as cffi_req
+                imps = ("chrome", "chrome131", "chrome120", "safari")
+                for imp in imps[attempt % len(imps):] + imps[:attempt % len(imps)]:
+                    try:
+                        r = cffi_req.request(
+                            method, url, headers=headers, data=data,
+                            timeout=timeout, impersonate=imp,
+                        )
+                        if r.status_code in (412, 429) and attempt < retries:
+                            raise RuntimeError(f"HTTP Error {r.status_code}: Precondition Failed")
+                        if r.status_code >= 400:
+                            raise RuntimeError(f"HTTP Error {r.status_code}: {r.reason or 'Request Failed'}")
+                        return r.text
+                    except TypeError:
+                        continue
+            except ImportError:
+                pass
+
+            try:
+                import httpx
+                with httpx.Client(timeout=timeout, follow_redirects=True) as cli:
+                    r = cli.request(method, url, headers=headers, content=data)
+                if r.status_code in (412, 429) and attempt < retries:
+                    raise RuntimeError(f"HTTP Error {r.status_code}: Precondition Failed")
+                if r.status_code >= 400:
+                    raise RuntimeError(f"HTTP Error {r.status_code}: {r.reason_phrase}")
+                return r.text
+            except ImportError:
+                pass
+
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", "ignore")
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc)
+            if ("412" in msg or "429" in msg) and attempt < retries:
+                time.sleep(backoff[attempt] if attempt < len(backoff) else 18.0)
+                continue
+            raise
+    raise last_exc if last_exc else RuntimeError("请求失败")
+
+
 def http_json(url: str, cookie: str = "", timeout: int = 15,
               referer: str = "https://www.bilibili.com/") -> Dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer})
-    if cookie:
-        req.add_header("Cookie", cookie)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "ignore"))
+    raw = http_raw(url, method="GET", cookie=cookie, timeout=timeout, referer=referer)
+    return json.loads(raw)
 
 
 def credential_from_cfg(cfg: Dict[str, Any]):
@@ -491,16 +564,18 @@ ARCHIVE_STATUS = ("pubed", "is_pubing", "not_pubed")
 
 
 def list_archives(cfg: Dict[str, Any], pn: int = 1, ps: int = 10,
-                  status: str | None = None) -> Dict[str, Any]:
+                  status: str | None = None, keyword: str | None = None) -> Dict[str, Any]:
     """账号名下全部稿件（含审核中/未通过），按投稿时间倒序分页。
 
-    status 可选 pubed / is_pubing / not_pubed，与概览条的「审核通过 / 审核中 / 未通过」
-    一一对应，点概览格即可带着筛选进列表。
+    status 可选 pubed / is_pubing / not_pubed；keyword 按标题/BV号关键词搜索。
     """
     cookie = cookie_string(cfg)
     url = f"{MEM_API}?pn={pn}&ps={ps}"
     if status in ARCHIVE_STATUS:
         url += f"&status={status}"
+    kw = (keyword or "").strip()
+    if kw:
+        url += f"&keyword={urllib.parse.quote(kw)}"
     body = http_json(url, cookie, timeout=15, referer=MEM_REFERER)
     if body.get("code") != 0:
         raise RuntimeError(body.get("message") or f"code={body.get('code')}")
@@ -509,23 +584,36 @@ def list_archives(cfg: Dict[str, Any], pn: int = 1, ps: int = 10,
     items: List[Dict[str, Any]] = []
     for row in rows:
         arc = row.get("Archive") or row
+        st = row.get("stat") or arc.get("stat") or {}
         items.append({
             "title": arc.get("title") or "",
             "bvid": arc.get("bvid") or "",
             "aid": arc.get("aid") or 0,
             "state": arc.get("state"),
             "state_label": _state_label(arc),
+            "reject_reason": (
+                (arc.get("reject_reason") or "").strip()
+                if not int(arc.get("is_only_self") or 0) and arc.get("state") not in (0, -50)
+                else ""
+            ),
             "created": int(arc.get("ctime") or 0),
             "duration": _fmt_duration(arc.get("duration")),
             "cover": (arc.get("cover") or "").replace("http://", "https://"),
             "is_only_self": int(arc.get("is_only_self") or 0),
             "mission_id": arc.get("mission_id") or 0,
             "tid": arc.get("tid") or 0,
+            "stat": {
+                "view": int(st.get("view") or 0),
+                "like": int(st.get("like") or 0),
+                "reply": int(st.get("reply") or 0),
+                "danmaku": int(st.get("danmaku") or 0),
+            },
         })
     total = int((data.get("page") or {}).get("count") or 0)
     total_pages = (total + ps - 1) // ps if total else 0
     return {"items": items, "page": pn, "ps": ps, "total": total,
             "status": status if status in ARCHIVE_STATUS else "",
+            "keyword": kw,
             "total_pages": total_pages, "has_more": (pn < total_pages) if total_pages else len(rows) >= ps}
 
 # ---------------------------------------------------------------- 概览统计

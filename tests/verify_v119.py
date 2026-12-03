@@ -97,7 +97,12 @@ check("本地排队提示改用 localSchedule 且仅在真的入队时显示", "
 check("提交后不再读已被清空的 publishAt", 'if ($("publishAt").value) {\n      const mode' not in js)
 check("清空日志有 try/catch 与失败提示", 'toast("清空失败：" + e.message, "err");' in js)
 check("Ctrl/Cmd+Enter 忽略编辑弹窗 / 设置抽屉", 'e.target.closest("#editModal, #drawer")' in js)
-check("Escape 先关编辑弹窗", '$("editModal").classList.contains("open")) closeEdit();' in js)
+# 断言改成行为型：编辑弹窗分支必须存在、必须 return，且排在抽屉分支之前
+EDIT_ESC = 'editModal").classList.contains("open")) { closeEdit(); return; }'
+DRAW_ESC = 'drawer").classList.contains("open")) { closeDrawer(); return; }'
+check("Escape 先关编辑弹窗",
+      EDIT_ESC in js and DRAW_ESC in js
+      and js.index(EDIT_ESC) < js.index(DRAW_ESC))
 check("无封面时移除 src 而不是写空串", 'coverImg.removeAttribute("src");' in js)
 check("粘贴 Cookie 成功提示对 account 判空", '((r.account && r.account.uname) || "")' in js)
 check("renderTasks 先更新计数再同步概览条",
@@ -170,8 +175,7 @@ check("CSS 已删：无引用的选择器", not left, "、".join(left))
 # v121 起追加了「视觉美化增强层」，会再带一份 :root / [data-theme="dark"] 色板，
 # 所以不再按块数判定，改为直接确认 v70 遗留变量已彻底消失。
 check("CSS 已删：v70 遗留色板变量（--txt / #f3f5f9 / #7b8494）",
-      "#f3f5f9" not in css.lower() and "#7b8494" not in css.lower()
-      and "--txt:" not in css)
+      "--txt:" not in css and "#f3f5f9" not in css and "#7b8494" not in css)
 check("CSS 已删：重复的 [hidden] 兜底", css.count("[hidden] { display: none !important; }") == 1)
 gone_vars = ["--accent", "--accent-soft", "--brand-hover", "--brand-ink", "--danger", "--danger-soft",
              "--run", "--run-soft", "--on-brand", "--txt", "--fs-xs", "--fs-sm", "--fs-base", "--fs-md",

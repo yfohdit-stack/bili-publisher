@@ -139,7 +139,7 @@ r = client.get("/api/bootstrap")
 body = r.get_json() or {}
 check(f"/api/bootstrap tasks 下发全部 {TOTAL} 条", len(body.get("tasks") or []) == TOTAL, len(body.get("tasks") or []))
 check("/api/bootstrap 版本不低于 v120",
-      int(str(body.get("version")).lstrip("v").split(".")[0]) >= 120, str(body.get("version")))
+      int(str(body.get("version") or "v0").lstrip("v").split(".")[0]) >= 120, str(body.get("version")))
 
 
 # ------------------------------------------------------ 4. 被上限连累的逻辑

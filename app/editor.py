@@ -21,14 +21,22 @@ EDIT = "https://member.bilibili.com/x/vu/web/edit"
 REFERER = "https://member.bilibili.com/platform/upload-manager/article"
 
 
-def _get(url: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
-    req = urllib.request.Request(url, headers={
-        "User-Agent": quota.UA,
-        "Cookie": quota.cookie_string(cfg),
-        "Referer": REFERER,
-    })
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8", "ignore"))
+def _get(url: str, cfg: Dict[str, Any], retries: int = 1) -> Dict[str, Any]:
+    raw = quota.http_raw(url, method="GET", cookie=quota.cookie_string(cfg), timeout=20,
+                         referer=REFERER, retries=retries)
+    return json.loads(raw)
+
+
+# view 接口吃的是「速率型」风控：稀疏请求正常，连点/并发就会 412，而且 412 期间
+# 密集重试只会把冷却窗口拖长。所以吃到一次就进 3 分钟静默期，直接用文案挡住，
+# 不再往 B站打请求。
+_COOLDOWN_UNTIL = 0.0
+_COOLDOWN_SEC = 180
+
+
+def _cooling() -> float:
+    left = _COOLDOWN_UNTIL - time.time()
+    return left if left > 0 else 0.0
 
 
 def _post_edit(body: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -37,15 +45,10 @@ def _post_edit(body: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("缺少 bili_jct，无法通过编辑接口的 csrf 校验")
     url = f"{EDIT}?csrf={csrf}&t={int(time.time() * 1000)}"
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "User-Agent": quota.UA,
-        "Cookie": quota.cookie_string(cfg),
-        "Referer": REFERER,
-        "Origin": "https://member.bilibili.com",
-        "Content-Type": "application/json",
-    })
-    with urllib.request.urlopen(req, timeout=40) as resp:
-        raw = resp.read().decode("utf-8", "ignore")
+    raw = quota.http_raw(
+        url, method="POST", cookie=quota.cookie_string(cfg), timeout=40, referer=REFERER,
+        data=data, extra_headers={"Content-Type": "application/json"},
+    )
     try:
         return json.loads(raw)
     except ValueError:
@@ -53,7 +56,17 @@ def _post_edit(body: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def detail(cfg: Dict[str, Any], aid: int) -> Dict[str, Any]:
-    body = _get(f"{VIEW}?aid={int(aid)}", cfg)
+    global _COOLDOWN_UNTIL
+    left = _cooling()
+    if left:
+        raise RuntimeError(f"B站风控冷却中，约 {int(left) + 1} 秒后再打开编辑")
+    try:
+        body = _get(f"{VIEW}?aid={int(aid)}", cfg)
+    except Exception as exc:
+        if "412" in str(exc) or "429" in str(exc):
+            _COOLDOWN_UNTIL = time.time() + _COOLDOWN_SEC
+            raise RuntimeError("B站风控临时拦截（412），已暂停 3 分钟不再请求，稍后再打开编辑")
+        raise
     if body.get("code") != 0:
         raise RuntimeError(body.get("message") or f"code={body.get('code')}")
     d = body.get("data") or {}
@@ -75,6 +88,8 @@ def detail(cfg: Dict[str, Any], aid: int) -> Dict[str, Any]:
         "mission_id": int(a.get("mission_id") or 0),
         "topic_id": int(a.get("topic_id") or 0),
         "topic_name": a.get("topic_name") or "",
+        # 合集归属：view 只给一个 bool，不在合集时就不必再打一次 season 接口
+        "in_season": bool(d.get("in_season")),
         "videos": [{
             "cid": int(v.get("cid") or 0),
             "filename": v.get("filename") or "",

@@ -1,6 +1,42 @@
-# 演进与关键设计（v98 → v121）
+# 演进与关键设计（v98 → v126）
 
-> 本文档记录本项目的核心演进与关键设计，便于接手维护。代码版本以 `app/server.py` 中的 `APP_VERSION` 为准（当前 **v121**）。
+> 本文档记录本项目的核心演进与关键设计，便于接手维护。代码版本以 `app/server.py` 中的 `APP_VERSION` 为准（当前 **v126**）。
+
+## 〇、v126 要点（2026-12-03）：点编辑报 412 的修法
+
+「全部稿件」点编辑报 `读取失败：HTTP Error 412: Precondition Failed`。链路是 `GET /api/archive/<aid>` → `editor.detail()` → `member.bilibili.com/x/vupre/web/archive/view`。该接口吃 B站创作中心 WAF，机房 IP 在突发请求下会吃 412，并被拉进一段冷却窗口；同一 Cookie 单发 10 次能全 200，说明 Cookie 与权限都没问题，是频率/指纹类的临时拦截。旧实现是裸 `urllib`、零重试、头也不全，一次 412 就直接透传给界面。
+
+- `editor` 的读写统一走 `quota.http_raw`：curl_cffi `impersonate=chrome` 的浏览器 TLS 指纹，补 `Origin`/`Accept`/`Accept-Language`。
+- `http_raw` 的 412/429 退避从 0.8s×n 改成 1.5s → 5s → 18s、重试 3 次，指纹按 attempt 轮换（chrome / chrome131 / chrome120 / safari）。冷却窗口内密集重打只会把窗口拖长，所以退避必须让路。
+- 打开编辑少打一次请求：`archive/view` 本身带 `in_season`，不在合集的稿件直接给空合集，不再调 `season/aid`；在合集里才回读。常见路径的请求数 2 → 1。
+- 412 透传文案改为「B站风控临时拦截（412），等十几秒再打开编辑即可，连续点击会延长冷却」。
+- 读取侧加 3 分钟冷却记忆：吃到一次 412 后静默期内不再请求，直接回「冷却中，约 N 秒」，避免用户连点把窗口越拖越长；`editor._get` 自带重试降到 1 次（1.5 秒），单人一次打开最坏 2 秒内出提示，不再等 25 秒。
+
+## 〇、v122–v125 要点（2026-12-02/03）：稿件库增强、稿件编辑数组化、移动端抽屉
+
+v126 的快照是从 v121 直接跳过来的，中间四版没有单独的变更记录，这里按代码差异补一份，便于追溯。
+
+### 1) 请求层：浏览器指纹与退避（v122 起）
+
+- `quota` 新增 `http_raw()` 与 `_bili_headers()`：curl_cffi 走 `impersonate` 的浏览器 TLS 指纹，补 `Origin` / `Accept` / `Accept-Language`；412/429 退避 1.5s → 5s → 18s、重试 3 次，并按 attempt 轮换指纹；curl_cffi 不可用时依次降级 httpx → urllib。
+- `http_json()` 改为统一走 `http_raw`，B站所有 JSON 接口共享同一套重试与指纹。
+
+### 2) 稿件库：搜索、统计与退回原因（v123）
+
+- `quota.list_archives()` 支持 `keyword`（标题 / BV 号），分页参数仍是 `pn` / `ps` / `status`；返回项新增 `reject_reason` 与 `stat{view, like, reply, danmaku}`。
+- `/api/archives` 透传 `keyword`；前端「全部稿件」加搜索框、播放/点赞/评论统计、退回原因条、BV 号点击复制、`本站投稿` 与 `仅自己可见` 标记，以及「设为公开 / 私密」和「复用参数」（把标题/简介/标签/分区填进新建投稿）。
+
+### 3) 稿件编辑：分P数组与合集挂载（v124）
+
+- `editor._payload()` 支持 `videos` 数组，`update()` 可整份提交分P列表；前端编辑弹窗新增分P标题编辑与删除（至少保留一个分P）。
+- `season` 新增 `set_archive_season(cfg, aid, season_id, title)`（0 = 移出，>0 = 加入/切换，先比对当前归属避免无谓请求）与 `remove_archive(cfg, aid)`（查 ep → `episode/delete`，兜底 `season/switch` 到 0，最后回读校验）。
+- `/api/archive/<aid>/edit` 接受 `videos` 与 `season_id`；只改合集时不再要求其他字段；成功后失效 `archive` 统计缓存。
+
+### 4) 工作台与移动端（v125）
+
+- 文件列表支持拖动排序、移除、清空，拖到投稿卡片任意位置即可接住文件，重复文件给出提示。
+- `toast` 支持带操作按钮（例如「去队列」）。
+- 窄屏改为抽屉式 rail（`rail-open` / `closeRail`），汉堡按钮开关，Esc / 遮罩 / 切回宽屏都会自动收起。
 
 ## 〇、v121 要点（2026-12-02）：大稿上传不再被 25 分钟兜底掐断
 
@@ -18,6 +54,7 @@
 - 复核方式：六个视图 + 设置抽屉 × 明暗主题逐元素比对 computed style，再人眼看截图确认层次、对比度与空状态；`verify_ui_v103 / v116 / v117` 全部通过，无 JS 报错。
 
 同时清理了 `tests/verify_ui_v105.py`：它断言页面版本 `v105` 与 `config.channel == "official"`，而 `channel` 在 v115 已从运行时彻底移除，这 4 项必然失败，属过时脚本。
+
 
 ## 〇、v120 要点（2026-11-29）：队列超过 200 条不再被截断
 

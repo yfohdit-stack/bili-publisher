@@ -72,6 +72,7 @@
     view: "tasks",
     archPage: 1,
     archStatus: "",    // 全部稿件的审核状态筛选："" | pubed | is_pubing | not_pubed
+    archKeyword: "",   // 全部稿件关键词搜索
     archives: [],
     archSig: "",
     paused: false,
@@ -129,12 +130,24 @@
     });
   }
 
-  function toast(msg, kind, ms) {
+  function toast(msg, kind, ms, action) {
     const div = document.createElement("div");
     div.className = "toast" + (kind ? " " + kind : "");
-    div.textContent = msg;
+    const span = document.createElement("span");
+    span.textContent = msg;
+    div.appendChild(span);
+    if (action && action.label && typeof action.onClick === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-act";
+      btn.textContent = action.label;
+      btn.addEventListener("click", () => {
+        try { action.onClick(); } finally { div.remove(); }
+      });
+      div.appendChild(btn);
+    }
     $("toastWrap").appendChild(div);
-    setTimeout(() => div.remove(), ms || 2600);
+    setTimeout(() => div.remove(), ms || (action ? 4500 : 2600));
   }
 
   function esc(s) {
@@ -799,14 +812,20 @@
   /* ---------------------------------------------------------- 文件 */
   function addFiles(list) {
     const accepted = [];
+    let dupCount = 0;
     Array.from(list).forEach((f) => {
       if (!/\.(mp4|flv|mkv|mov|avi|webm|ts|m4v|wmv)$/i.test(f.name) && !/video\//.test(f.type)) {
         toast("跳过非视频文件：" + f.name, "err");
         return;
       }
+      const dup = state.files.some((x) =>
+        x.file.name === f.name && x.file.size === f.size && x.file.lastModified === f.lastModified
+      );
+      if (dup) { dupCount++; return; }
       state.files.push({ file: f, partTitle: f.name.replace(/\.[^.]+$/, "") });
       accepted.push(f);
     });
+    if (dupCount) toast("已忽略 " + dupCount + " 个重复文件", "info", 2400);
     renderFiles();
     if (accepted.length && !state.coverPreviewUrl && !state.coverCleared && state.files.length) {
       captureFrame(state.files[0].file);
@@ -845,23 +864,54 @@
     video.addEventListener("error", () => { clearTimeout(timer); URL.revokeObjectURL(url); });
   }
 
+  function syncPublishButton() {
+    const btn = $("btnPublish");
+    if (!btn) return;
+    const svg = btn.querySelector("svg");
+    const n = state.files.length;
+    let label = "加入投稿队列";
+    if (n > 0) {
+      const totalBytes = state.files.reduce((s, x) => s + (x.file.size || 0), 0);
+      label = state.mode === "multi"
+        ? "加入投稿队列（合集 " + n + "P · " + fmtBytes(totalBytes) + "）"
+        : "加入投稿队列（" + n + " 个稿件 · " + fmtBytes(totalBytes) + "）";
+    }
+    btn.textContent = "";
+    if (svg) btn.appendChild(svg);
+    btn.appendChild(document.createTextNode(" " + label));
+  }
+
   function renderFiles() {
     const wrap = $("fileList");
+    syncPublishButton();
     if (!state.files.length) {
       wrap.innerHTML = "";
       return;
     }
-    wrap.innerHTML = state.files.map((f, i) => {
+    const totalBytes = state.files.reduce((s, x) => s + (x.file.size || 0), 0);
+    const canSort = state.files.length > 1;
+    const summary =
+      '<div class="file-summary">' +
+        '<span>已选 <b>' + state.files.length + '</b> 个视频 · ' + fmtBytes(totalBytes) + (canSort ? ' <em class="file-tip">可拖动调整顺序</em>' : '') + '</span>' +
+        '<button type="button" class="link-btn danger" id="btnClearFiles">清空列表</button>' +
+      '</div>';
+    wrap.innerHTML = summary + state.files.map((f, i) => {
       const withPart = state.mode === "multi";
+      const handle = canSort
+        ? '<span class="drag-handle" title="拖动排序" aria-hidden="true">' +
+            '<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="5.5" cy="3.5" r="1.2"/><circle cx="10.5" cy="3.5" r="1.2"/><circle cx="5.5" cy="8" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/><circle cx="5.5" cy="12.5" r="1.2"/><circle cx="10.5" cy="12.5" r="1.2"/></svg>' +
+          '</span>'
+        : "";
       return (
-        '<div class="file-row">' +
-          '<span class="idx">' + (i + 1) + "</span>" +
+        '<div class="file-row' + (canSort ? ' sortable' : '') + '" data-i="' + i + '"' + (canSort ? ' draggable="true"' : '') + '>' +
+          handle +
+          '<span class="idx">' + (withPart ? "P" + (i + 1) : (i + 1)) + "</span>" +
           '<div style="min-width:0">' +
             '<div class="fname" title="' + esc(f.file.name) + '">' + esc(f.file.name) + "</div>" +
             '<div class="fmeta">' + fmtBytes(f.file.size) + "</div>" +
             (withPart ? '<input class="part-input" data-i="' + i + '" value="' + esc(f.partTitle) + '" placeholder="分P标题">' : "") +
           "</div>" +
-          '<button class="remove" data-i="' + i + '" title="移除">' +
+          '<button type="button" class="remove" data-i="' + i + '" title="移除">' +
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
           "</button>" +
         "</div>"
@@ -1024,12 +1074,20 @@
     return "err";
   };
 
+  function fmtCount(n) {
+    n = Number(n) || 0;
+    if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, "") + "万";
+    return String(n);
+  }
+
   async function loadArchives(page) {
     state.archPage = Math.max(1, page || state.archPage || 1);
     try {
       const st = state.archStatus || "";
+      const kw = (state.archKeyword || "").trim();
       const r = await api("/api/archives?page=" + state.archPage + "&ps=" + ARCH_PAGE +
-        (st ? "&status=" + encodeURIComponent(st) : ""));
+        (st ? "&status=" + encodeURIComponent(st) : "") +
+        (kw ? "&keyword=" + encodeURIComponent(kw) : ""));
       state.archives = r.items || [];
       state.archHasMore = !!r.has_more;
       state.archTotalPages = r.total_pages || 0;
@@ -1103,6 +1161,10 @@
     const w = when ? (when.getMonth() + 1) + "/" + when.getDate() + " " +
       String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0") : "";
     const stateText = it.state_label || (it.state === 0 ? "已发布" : "状态 " + it.state);
+    const st = it.stat || {};
+    const hasStat = (st.view || st.like || st.reply);
+    const partLabel = it.tid ? partName(it.tid) : "";
+    const isSelf = !!it.is_only_self;
     return '<div class="task arch-row">' +
       '<div class="thumb">' + (it.cover ? '<img src="/api/proxy/cover?u=' + encodeURIComponent(it.cover) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'thumb-fallback\',textContent:\'无封面\'}))">' : '<span class="thumb-fallback">无封面</span>') +
         (it.duration ? '<span class="dur">' + esc(it.duration) + "</span>" : "") + "</div>" +
@@ -1112,13 +1174,18 @@
           '<span class="badge ' + badgeCls + '">' + esc(stateText) + "</span>" +
         "</div>" +
         '<div class="meta-line">' +
-          "<span>" + (it.from_app ? "本软件投稿" : "B站稿件") + "</span>" +
+          (it.from_app ? '<span class="tag-app">本站投稿</span>' : "") +
+          (partLabel ? "<span>" + esc(partLabel) + "</span>" : "") +
           (w ? "<span>" + w + "</span>" : "") +
-          (it.bvid ? '<span><a class="bvid" href="https://www.bilibili.com/video/' + esc(it.bvid) + '" target="_blank" rel="noopener">' + esc(it.bvid) + "</a></span>" : "") +
-          (it.is_only_self && !/仅自己/.test(it.state_label || "") ? '<span class="tag-self">仅自己可见</span>' : "") +
+          (it.bvid ? '<button type="button" class="bvid-copy" data-copy-bvid="' + esc(it.bvid) + '" title="点击复制 BV 号">' + esc(it.bvid) + '</button>' : "") +
+          (isSelf && !/仅自己/.test(it.state_label || "") ? '<span class="tag-self">仅自己可见</span>' : "") +
         "</div>" +
+        (hasStat ? '<div class="arch-stats"><span>▶ ' + fmtCount(st.view) + '</span><span>👍 ' + fmtCount(st.like) + '</span><span>💬 ' + fmtCount(st.reply) + '</span></div>' : "") +
+        (it.reject_reason ? '<div class="arch-reject" title="' + esc(it.reject_reason) + '">退回原因：' + esc(it.reject_reason) + '</div>' : "") +
         '<div class="task-actions">' +
-          (it.aid ? '<button class="ghost-btn" data-edit="' + it.aid + '">编辑</button>' : "") +
+          (it.aid ? '<button type="button" class="ghost-btn" data-edit="' + it.aid + '">编辑</button>' : "") +
+          (it.aid ? '<button type="button" class="ghost-btn" data-toggle-self="' + it.aid + '" data-self="' + (isSelf ? "1" : "0") + '">' + (isSelf ? "设为公开" : "设为私密") + "</button>" : "") +
+          (it.aid ? '<button type="button" class="ghost-btn" data-reuse-arch="' + it.aid + '" title="将标题、简介、标签、分区填入新建投稿">复用参数</button>' : "") +
           (it.bvid ? '<a class="ghost-btn" href="https://www.bilibili.com/video/' + esc(it.bvid) + '" target="_blank" rel="noopener">在B站打开</a>' : "") +
         "</div>" +
       "</div>" +
@@ -1140,6 +1207,42 @@
     if (tid) sel.value = String(tid);
   }
 
+  function updateEditCounters() {
+    const tc = $("editTitleCount"), dc = $("editDescCount");
+    if (tc && $("editTitle")) tc.textContent = $("editTitle").value.length + " / 80";
+    if (dc && $("editDesc")) dc.textContent = $("editDesc").value.length + " / 2000";
+  }
+
+  function renderEditParts() {
+    const box = $("editPartsList");
+    if (!box || !state.edit) return;
+    const vs = state.edit.videos || [];
+    $("editPartInfo").textContent = "共 " + vs.length + " 个分P";
+    $("btnReplaceVideo").disabled = vs.length > 1;
+    if (!vs.length) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    box.innerHTML = vs.map((v, i) =>
+      '<div class="edit-part-row">' +
+        '<span class="idx">P' + (i + 1) + '</span>' +
+        '<input class="input edit-part-inp" data-pi="' + i + '" maxlength="80" value="' + esc(v.title || ("P" + (i + 1))) + '" placeholder="分P标题">' +
+        (vs.length > 1 ? '<button type="button" class="ghost-btn danger edit-part-del" data-pi="' + i + '" title="删除此分P">删除</button>' : '') +
+      '</div>'
+    ).join("");
+  }
+
+  function fillEditSeason(sid) {
+    const sel = $("editSeason");
+    if (!sel) return;
+    const opts = ['<option value="0">不加入合集</option>']
+      .concat((state.seasons || []).map((s) =>
+        '<option value="' + s.id + '">' + esc(s.title) + '（' + (s.count || 0) + '）</option>'
+      ));
+    sel.innerHTML = opts.join("");
+    const val = String(sid || 0);
+    if (Array.from(sel.options).some((o) => o.value === val)) sel.value = val;
+    else sel.value = "0";
+  }
+
   async function openEdit(aid) {
     editStatus("读取稿件信息…");
     $("editMask").classList.add("open");
@@ -1147,21 +1250,24 @@
     $("editModal").setAttribute("aria-hidden", "false");
     try {
       const r = await api("/api/archive/" + aid);
+      if (!state.seasonsLoaded) await loadSeasons(false);
       if (!r.ok) throw new Error(r.error || "读取失败");
       const a = r.archive;
-      state.edit = { aid, detail: a };
+      const origVideos = (a.videos || []).map((v) => ({ ...v }));
+      const curSid = Number((a.season && a.season.id) || 0);
+      state.edit = { aid, detail: a, videos: origVideos.map((v) => ({ ...v })), seasonId: curSid };
       $("editBvid").textContent = a.bvid || ("aid " + aid);
       $("editTitle").value = a.title || "";
       $("editDesc").value = a.desc || "";
       $("editTags").value = (a.tag || "").split(",").filter(Boolean).join(", ");
       $("editOnlySelf").value = a.is_only_self ? "1" : "0";
       fillEditTid(a.tid);
-      // 无封面时不能写 src=""，浏览器会把当前页面地址当图片去请求
+      fillEditSeason(curSid);
+      updateEditCounters();
+      renderEditParts();
       const coverImg = $("editCoverImg");
       if (a.cover) coverImg.src = "/api/proxy/cover?u=" + encodeURIComponent(a.cover);
       else coverImg.removeAttribute("src");
-      $("editPartInfo").textContent = "共 " + (a.videos || []).length + " 个分P";
-      $("btnReplaceVideo").disabled = (a.videos || []).length > 1;
       editStatus("");
     } catch (e) {
       editStatus("读取失败：" + e.message, "err");
@@ -1185,6 +1291,15 @@
       tid: Number($("editTid").value) || 0,
       is_only_self: $("editOnlySelf").value === "1" ? 1 : 0,
     };
+    if (state.edit.videos && state.edit.videos.length) {
+      body.videos = state.edit.videos;
+    }
+    if ($("editSeason")) {
+      const nextSid = Number($("editSeason").value) || 0;
+      if (nextSid !== Number(state.edit.seasonId || 0)) {
+        body.season_id = nextSid;
+      }
+    }
     editStatus("保存中…");
     $("btnSaveEdit").disabled = true;
     try {
@@ -1192,7 +1307,8 @@
       if (!r.ok) throw new Error(r.error || "保存失败");
       editStatus("已保存", "ok");
       toast("稿件已更新", "ok");
-      setTimeout(() => { closeEdit(); refreshAfterEdit(); }, 700);
+      clearOverviewCache("archive");
+      setTimeout(() => { closeEdit(); refreshAfterEdit(); if (document.body.dataset.view === "archive") loadOverviewStats("archive", true); }, 600);
     } catch (e) {
       editStatus("保存失败：" + e.message, "err");
     } finally {
@@ -1223,6 +1339,7 @@
     if (!state.edit) return;
     const input = $("editVideoFile");
     input.dataset.mode = mode;
+    input.multiple = mode === "append";
     input.value = "";
     input.click();
   }
@@ -1693,6 +1810,24 @@
     $("drawerAccount").textContent = state.account && state.account.logged_in
       ? state.account.uname + "（UID " + state.account.mid + "）" : "未登录";
     $("drawerCookieState").textContent = cookie.set ? "已设置（SESSDATA " + (cookie.sessdata || "") + "）" : "未设置";
+    const nb = $("setNotifyBadge");
+    if (nb) {
+      const nOn = !!($("notifyEnabled") && $("notifyEnabled").checked && $("notifyUrl") && $("notifyUrl").value.trim());
+      nb.textContent = nOn ? "已启用" : "未启用";
+      nb.classList.toggle("on", nOn);
+    }
+    const ab = $("setAuthBadge");
+    if (ab) {
+      const aOn = !!($("webAuthEnabled") && $("webAuthEnabled").checked);
+      ab.textContent = aOn ? "已开启" : "未开启";
+      ab.classList.toggle("on", aOn);
+    }
+    const accB = $("setAccBadge");
+    if (accB) {
+      const cnt = (state.accounts || []).length;
+      accB.textContent = cnt ? (cnt + " 个账号") : "未登录";
+      accB.classList.toggle("on", cnt > 0);
+    }
     renderAccounts();
   }
 
@@ -2330,7 +2465,10 @@
             ? "；队列当前是人工暂停，点「继续队列」后才会自动继续"
             : "；队列会自动继续投稿，无需人工值守"), "ok", 6000);
       } else {
-        toast("已加入投稿队列 " + queued + " 个任务", "ok");
+        toast("已加入投稿队列 " + queued + " 个任务", "ok", 4500, {
+          label: "查看队列 →",
+          onClick: () => studioSetView("queue"),
+        });
       }
       // 稿件数/审核中会变：作废稿件计数，停在「全部稿件」时立刻重取
       clearOverviewCache("archive");
@@ -2435,12 +2573,100 @@
       if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
     });
 
-    // 整个窗口也接住拖放，避免浏览器直接打开视频
-    window.addEventListener("dragover", (e) => e.preventDefault());
-    window.addEventListener("drop", (e) => e.preventDefault());
+    // 整个窗口也接住拖放，避免浏览器直接打开视频；拖到投稿卡片任意区域即可高亮并接住文件
+    const composeCard = document.querySelector(".compose");
+    window.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (currentStudioView() === "workbench" && e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+        $("dropzone").classList.add("drag");
+      }
+    });
+    window.addEventListener("dragleave", (e) => {
+      if (!e.relatedTarget) $("dropzone").classList.remove("drag");
+    });
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      $("dropzone").classList.remove("drag");
+      if (composeCard && composeCard.contains(e.target) && e.target !== $("dropzone") && !$("dropzone").contains(e.target)) {
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+      }
+    });
 
-    // 文件列表
-    $("fileList").addEventListener("click", (e) => {
+    // 文件列表：清空 / 拖动排序 / 移除
+    const fileListEl = $("fileList");
+    let dragFileIdx = -1;
+    const clearDropMarkers = () => {
+      fileListEl.querySelectorAll(".file-row").forEach((el) => {
+        el.classList.remove("dragging", "drop-before", "drop-after");
+      });
+    };
+    fileListEl.addEventListener("mousedown", (e) => {
+      const row = e.target.closest(".file-row.sortable");
+      if (!row) return;
+      row.draggable = !e.target.closest("input, button");
+    });
+    fileListEl.addEventListener("mouseup", () => {
+      fileListEl.querySelectorAll(".file-row.sortable").forEach((el) => { el.draggable = true; });
+    });
+    fileListEl.addEventListener("dragstart", (e) => {
+      const row = e.target.closest(".file-row.sortable");
+      if (!row) return;
+      dragFileIdx = Number(row.dataset.i);
+      row.classList.add("dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(dragFileIdx));
+      }
+    });
+    fileListEl.addEventListener("dragover", (e) => {
+      if (dragFileIdx < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const row = e.target.closest(".file-row.sortable");
+      if (!row) return;
+      const targetIdx = Number(row.dataset.i);
+      fileListEl.querySelectorAll(".file-row").forEach((el) => el.classList.remove("drop-before", "drop-after"));
+      if (targetIdx === dragFileIdx) return;
+      const rect = row.getBoundingClientRect();
+      const after = (e.clientY - rect.top) > rect.height / 2;
+      row.classList.add(after ? "drop-after" : "drop-before");
+    });
+    fileListEl.addEventListener("drop", (e) => {
+      if (dragFileIdx < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const row = e.target.closest(".file-row.sortable");
+      if (row) {
+        let toIdx = Number(row.dataset.i);
+        const rect = row.getBoundingClientRect();
+        const after = (e.clientY - rect.top) > rect.height / 2;
+        if (after) toIdx += 1;
+        if (dragFileIdx < toIdx) toIdx -= 1;
+        if (toIdx !== dragFileIdx && toIdx >= 0 && toIdx < state.files.length) {
+          const [moved] = state.files.splice(dragFileIdx, 1);
+          state.files.splice(toIdx, 0, moved);
+          dragFileIdx = -1;
+          clearDropMarkers();
+          renderFiles();
+          return;
+        }
+      }
+      dragFileIdx = -1;
+      clearDropMarkers();
+    });
+    fileListEl.addEventListener("dragend", () => {
+      dragFileIdx = -1;
+      clearDropMarkers();
+      fileListEl.querySelectorAll(".file-row.sortable").forEach((el) => { el.draggable = true; });
+    });
+
+    fileListEl.addEventListener("click", (e) => {
+      if (e.target.closest("#btnClearFiles")) {
+        state.files = [];
+        renderFiles();
+        renderCoverPreview();
+        return;
+      }
       const btn = e.target.closest(".remove");
       if (!btn) return;
       state.files.splice(Number(btn.dataset.i), 1);
@@ -2705,7 +2931,61 @@
       }
     });
 
-    $("queueList").addEventListener("click", (e) => {
+    $("queueList").addEventListener("click", async (e) => {
+      const cp = e.target.closest("button[data-copy-bvid]");
+      if (cp) {
+        e.preventDefault();
+        const bv = cp.dataset.copyBvid || "";
+        if (bv && navigator.clipboard) {
+          navigator.clipboard.writeText(bv).then(() => toast("已复制 " + bv, "ok", 1800)).catch(() => {});
+        }
+        return;
+      }
+      const ts = e.target.closest("button[data-toggle-self]");
+      if (ts) {
+        e.preventDefault();
+        const aid = Number(ts.dataset.toggleSelf) || 0;
+        const nextSelf = ts.dataset.self === "1" ? 0 : 1;
+        ts.disabled = true;
+        try {
+          const r = await api("/api/archive/" + aid + "/edit", { method: "POST", body: { is_only_self: nextSelf } });
+          if (!r.ok) throw new Error(r.error || "切换失败");
+          toast(nextSelf ? "已设为仅自己可见" : "已设为公开可见", "ok", 2200);
+          clearOverviewCache("archive");
+          await Promise.all([loadArchives(state.archPage), loadOverviewStats("archive", true)]);
+        } catch (err) {
+          toast("切换可见性失败：" + err.message, "err");
+          ts.disabled = false;
+        }
+        return;
+      }
+      const ru = e.target.closest("button[data-reuse-arch]");
+      if (ru) {
+        e.preventDefault();
+        const aid = Number(ru.dataset.reuseArch) || 0;
+        ru.disabled = true;
+        try {
+          const r = await api("/api/archive/" + aid);
+          if (!r.ok) throw new Error(r.error || "读取失败");
+          const a = r.archive || {};
+          $("titleInput").value = a.title || "";
+          $("descInput").value = a.desc || "";
+          if (a.tid && Array.from($("tidSelect").options).some((o) => o.value === String(a.tid))) {
+            $("tidSelect").value = String(a.tid);
+          }
+          state.tags = [];
+          addTagsFrom(a.tag || "");
+          updateCounters();
+          updateAdvCount();
+          studioSetView("workbench");
+          toast("已复用稿件参数到工作台", "ok", 2400);
+        } catch (err) {
+          toast("复用失败：" + err.message, "err");
+        } finally {
+          ru.disabled = false;
+        }
+        return;
+      }
       const eb = e.target.closest("button[data-edit]");
       if (eb) {
         e.preventDefault();
@@ -2720,6 +3000,51 @@
       else taskAction(id, act);
     });
 
+    if ($("archSearch")) {
+      let archTimer = 0;
+      const runArchSearch = () => {
+        state.archKeyword = $("archSearch").value.trim();
+        if ($("btnArchClear")) $("btnArchClear").hidden = !state.archKeyword;
+        state.archPage = 1;
+        state.archSig = "";
+        loadArchives(1);
+      };
+      $("archSearch").addEventListener("input", () => {
+        if ($("btnArchClear")) $("btnArchClear").hidden = !$("archSearch").value;
+        clearTimeout(archTimer);
+        archTimer = setTimeout(runArchSearch, 420);
+      });
+      $("archSearch").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); clearTimeout(archTimer); runArchSearch(); }
+      });
+    }
+    if ($("btnArchClear")) {
+      $("btnArchClear").addEventListener("click", () => {
+        if ($("archSearch")) $("archSearch").value = "";
+        $("btnArchClear").hidden = true;
+        state.archKeyword = "";
+        state.archPage = 1;
+        state.archSig = "";
+        loadArchives(1);
+      });
+    }
+    if ($("editTitle")) $("editTitle").addEventListener("input", updateEditCounters);
+    if ($("editDesc")) $("editDesc").addEventListener("input", updateEditCounters);
+    if ($("editPartsList")) {
+      $("editPartsList").addEventListener("input", (e) => {
+        const inp = e.target.closest(".edit-part-inp");
+        if (!inp || !state.edit) return;
+        const i = Number(inp.dataset.pi);
+        if (state.edit.videos && state.edit.videos[i]) state.edit.videos[i].title = inp.value;
+      });
+      $("editPartsList").addEventListener("click", (e) => {
+        const del = e.target.closest(".edit-part-del");
+        if (!del || !state.edit || !state.edit.videos || state.edit.videos.length <= 1) return;
+        const i = Number(del.dataset.pi);
+        state.edit.videos.splice(i, 1);
+        renderEditParts();
+      });
+    }
     $("btnCloseEdit").addEventListener("click", closeEdit);
     $("btnCancelEdit").addEventListener("click", closeEdit);
     $("editMask").addEventListener("click", closeEdit);
@@ -2743,15 +3068,45 @@
     });
     $("btnReplaceVideo").addEventListener("click", () => pickEditVideo("replace"));
     $("btnAppendVideo").addEventListener("click", () => pickEditVideo("append"));
-    $("editVideoFile").addEventListener("change", (e) => {
-      const file = e.target.files && e.target.files[0];
-      if (!file || !state.edit) return;
+    $("editVideoFile").addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length || !state.edit) return;
       const mode = e.target.dataset.mode === "replace" ? "replace" : "append";
-      uploadEditFile("/api/archive/" + state.edit.aid + "/video", "video", file,
-        { mode: mode, title: $("editTitle").value.trim() },
-        mode === "replace" ? "视频已更换" : "分P已追加")
-        .then(() => { setTimeout(() => { closeEdit(); refreshAfterEdit(); }, 900); })
-        .catch((err) => editStatus((mode === "replace" ? "更换视频" : "追加分P") + "失败：" + err.message, "err"));
+      const aid = state.edit.aid;
+      const btnRep = $("btnReplaceVideo"), btnApp = $("btnAppendVideo"), btnSave = $("btnSaveEdit");
+      if (btnRep) btnRep.disabled = true;
+      if (btnApp) btnApp.disabled = true;
+      if (btnSave) btnSave.disabled = true;
+      try {
+        if (mode === "replace") {
+          const f = files[0];
+          await uploadEditFile("/api/archive/" + aid + "/video", "video", f,
+            { mode: "replace", title: $("editTitle").value.trim() },
+            "视频已更换");
+          setTimeout(() => { closeEdit(); refreshAfterEdit(); }, 800);
+        } else {
+          for (let i = 0; i < files.length; i++) {
+            const f = files[i];
+            const partTitle = f.name.replace(/\.[^.]+$/, "").slice(0, 80) || ("P" + ((state.edit.videos || []).length + 1));
+            editStatus("正在追加第 " + (i + 1) + "/" + files.length + " 个分P：" + f.name + "…");
+            const data = await uploadEditFile("/api/archive/" + aid + "/video", "video", f,
+              { mode: "append", title: partTitle },
+              "已追加 " + (i + 1) + "/" + files.length + " 个分P");
+            if (data && data.detail && Array.isArray(data.detail.videos)) {
+              state.edit.videos = data.detail.videos.map((v) => ({ ...v }));
+              renderEditParts();
+            }
+          }
+          toast("已成功追加 " + files.length + " 个分P", "ok");
+          refreshAfterEdit();
+        }
+      } catch (err) {
+        editStatus((mode === "replace" ? "更换视频" : "追加分P") + "失败：" + err.message, "err");
+      } finally {
+        if (btnApp) btnApp.disabled = false;
+        if (btnSave) btnSave.disabled = false;
+        if (btnRep && state.edit) btnRep.disabled = (state.edit.videos || []).length > 1;
+      }
     });
 
     $("btnPauseQueue").addEventListener("click", async () => {
@@ -2806,6 +3161,20 @@
     $("quotaChip").addEventListener("click", refreshQuotaNow);
 
     // 设置抽屉
+    if ($("drawerNav")) {
+      $("drawerNav").addEventListener("click", (e) => {
+        const tab = e.target.closest(".drawer-tab[data-jump]");
+        if (!tab) return;
+        $("drawerNav").querySelectorAll(".drawer-tab").forEach((t) => t.classList.toggle("on", t === tab));
+        const sec = $(tab.dataset.jump);
+        if (sec) {
+          sec.scrollIntoView({ behavior: "smooth", block: "start" });
+          sec.classList.remove("flash");
+          void sec.offsetWidth;
+          sec.classList.add("flash");
+        }
+      });
+    }
     $("btnSettings").addEventListener("click", openDrawer);
     $("accountBox").addEventListener("click", openDrawer);
     $("btnCloseDrawer").addEventListener("click", closeDrawer);
@@ -2883,14 +3252,25 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        if ($("editModal").classList.contains("open")) closeEdit();
-        else closeDrawer();
+        const sug = $("topicSuggest");
+        if (sug && !sug.hidden) { hideTopicSuggest(); return; }
+        if ($("editModal").classList.contains("open")) { closeEdit(); return; }
+        if ($("drawer").classList.contains("open")) { closeDrawer(); return; }
+        const app = document.querySelector(".app");
+        if (app && app.classList.contains("rail-open")) closeRail();
         return;
       }
-      // Ctrl/Cmd+Enter 只在工作台表单上是「加入队列」快捷键；
-      // 编辑弹窗 / 设置抽屉里的文本框不能借这个组合键触发投稿
+      // Ctrl/Cmd+Enter 只在工作台视图且非弹窗/抽屉内触发「加入队列」
       const inOverlay = e.target && e.target.closest && e.target.closest("#editModal, #drawer");
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !inOverlay) submitPublish();
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !inOverlay && currentStudioView() === "workbench") {
+        submitPublish();
+      }
+    });
+
+    window.addEventListener("beforeunload", (e) => {
+      if (!state.uploading) return;
+      e.preventDefault();
+      e.returnValue = "";
     });
   }
 

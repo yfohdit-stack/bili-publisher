@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+from urllib.parse import quote
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -277,14 +278,14 @@ chk("没有残留 .tmp 文件", not left)
 print("=== O. 全部稿件：status 参数校验与透传 ===")
 
 
-def fake_list(cfg, pn=1, ps=10, status=None):
+def fake_list(cfg, pn=1, ps=10, status=None, keyword=None):
     return {"items": [], "page": pn, "ps": ps, "total": 0, "status": status or "",
             "total_pages": 0, "has_more": False}
 
 
 seen = {}
-server.quota.list_archives = lambda cfg, pn=1, ps=10, status=None: (
-    seen.update({"status": status}) or fake_list(cfg, pn, ps, status))
+server.quota.list_archives = lambda cfg, pn=1, ps=10, status=None, keyword=None: (
+    seen.update({"status": status, "keyword": keyword}) or fake_list(cfg, pn, ps, status, keyword))
 server.store.list_tasks = lambda *a, **k: []      # 本测试不关心本地任务关联，避开建表
 c1 = client.get("/api/archives?page=1&ps=10&status=is_pubing")
 chk("合法 status 透传给 B站查询", c1.status_code == 200 and seen.get("status") == "is_pubing")
@@ -292,6 +293,8 @@ c2 = client.get("/api/archives?page=1&ps=10&status=bogus")
 chk("非法 status 返回 400", c2.status_code == 400)
 c3 = client.get("/api/archives?page=1&ps=10")
 chk("不传 status 视为全部", c3.status_code == 200 and seen.get("status") is None)
+c4 = client.get("/api/archives?page=1&ps=10&keyword=" + quote("测试"))
+chk("keyword 透传给 B站查询", c4.status_code == 200 and seen.get("keyword") == "测试")
 
 print(f"\n===== 结果：{ok} 通过 / {fail} 失败 =====")
 sys.exit(1 if fail else 0)

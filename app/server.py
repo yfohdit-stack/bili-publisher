@@ -30,7 +30,7 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 UPLOAD_DIR = os.path.join(store.DATA_DIR, "uploads")
 COVER_DIR = os.path.join(store.DATA_DIR, "covers")
 
-APP_VERSION = "v121"
+APP_VERSION = "v126"
 
 app = Flask(__name__, static_folder=WEB_DIR, static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = None  # 视频文件大，不限制
@@ -1538,10 +1538,11 @@ def api_archives():
     pn = max(1, int(request.args.get("page") or 1))
     ps = min(30, max(5, int(request.args.get("ps") or 10)))
     status = (request.args.get("status") or "").strip()
+    keyword = (request.args.get("keyword") or "").strip()
     if status and status not in quota.ARCHIVE_STATUS:
         return jsonify({"ok": False, "error": "status 参数不合法", "items": []}), 400
     try:
-        data = quota.list_archives(cfg, pn=pn, ps=ps, status=status or None)
+        data = quota.list_archives(cfg, pn=pn, ps=ps, status=status or None, keyword=keyword or None)
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 502
     mine = {t.get("bvid"): t for t in store.list_tasks() if t.get("bvid")}
@@ -1554,12 +1555,27 @@ def api_archives():
 
 @app.get("/api/archive/<int:aid>")
 def api_archive_detail(aid: int):
-    """稿件详情（编辑表单用）。"""
+    """稿件详情（编辑表单用）。
+
+    view 接口已经把「在不在合集」带回来了（in_season）。不在合集的稿件直接给空合集，
+    省掉一次 season/aid 请求——打开编辑的请求数从 2 降到 1，少碰一次风控。
+    """
     cfg = store.load_config()
     try:
-        return jsonify({"ok": True, "archive": editor.detail(cfg, aid)})
+        d = editor.detail(cfg, aid)
+        if d.get("in_season"):
+            try:
+                d["season"] = season.season_of_archive(cfg, aid)
+            except Exception:
+                d["season"] = {"id": 0, "title": ""}
+        else:
+            d["season"] = {"id": 0, "title": ""}
+        return jsonify({"ok": True, "archive": d})
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 502
+        msg = str(exc)
+        if "412" in msg:
+            msg = "B站风控临时拦截（412），等十几秒再打开编辑即可，连续点击会延长冷却"
+        return jsonify({"ok": False, "error": msg}), 502
 
 
 @app.post("/api/archive/<int:aid>/edit")
@@ -1585,14 +1601,35 @@ def api_archive_edit(aid: int):
             return jsonify({"ok": False, "error": "分区不是可提交的二级分区"}), 400
     if "is_only_self" in body:
         fields["is_only_self"] = 1 if body.get("is_only_self") else 0
-    if not fields:
+    if isinstance(body.get("videos"), list) and body["videos"]:
+        clean_v = []
+        for v in body["videos"]:
+            if not isinstance(v, dict) or not v.get("filename"):
+                continue
+            clean_v.append({
+                "filename": str(v["filename"]),
+                "title": (str(v.get("title") or "")).strip()[:80] or "P",
+                "desc": str(v.get("desc") or ""),
+                "cid": int(v.get("cid") or 0),
+            })
+        if not clean_v:
+            return jsonify({"ok": False, "error": "至少保留一个分P"}), 400
+        fields["videos"] = clean_v
+    has_season = "season_id" in body
+    if not fields and not has_season:
         return jsonify({"ok": False, "error": "没有要保存的改动"}), 400
     try:
-        after = editor.update(cfg, aid, **fields)
+        after = editor.update(cfg, aid, **fields) if fields else editor.detail(cfg, aid)
+        if has_season:
+            target_sid = int(body.get("season_id") or 0)
+            s_res = season.set_archive_season(cfg, aid, target_sid, after.get("title") or "")
+            after["season"] = {"id": s_res.get("season_id", 0), "title": s_res.get("season_title", "")}
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 502
+    _stats_invalidate("archive")
+    changed = list(fields.keys()) + (["season_id"] if has_season else [])
     try:
-        store.add_global_log(f"稿件 {after['bvid'] or aid} 已更新：{'、'.join(fields.keys())}")
+        store.add_global_log(f"稿件 {after['bvid'] or aid} 已更新：{'、'.join(changed)}")
     except Exception:
         pass
     return jsonify({"ok": True, "archive": after})

@@ -33,14 +33,10 @@ def _post_json(path: str, body: Dict[str, Any], cfg: Dict[str, Any],
     if with_csrf:
         url += f"?csrf={csrf}&t={int(time.time() * 1000)}"
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "User-Agent": quota.UA,
-        "Referer": REFERER,
-        "Content-Type": "application/json",
-        "Cookie": quota.cookie_string(cfg),
-    })
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = resp.read().decode("utf-8", "ignore")
+    raw = quota.http_raw(
+        url, method="POST", cookie=quota.cookie_string(cfg), timeout=15, referer=REFERER,
+        data=data, extra_headers={"Content-Type": "application/json"},
+    )
     # 这个接口偶尔把同一段 JSON 连写两遍，只取第一个完整对象
     try:
         value, _ = json.JSONDecoder().raw_decode(raw.lstrip())
@@ -298,20 +294,59 @@ def link_archive(cfg: Dict[str, Any], aid: int, season_id: int,
     return {"season_id": got["id"], "season_title": got["title"], "section_id": section_id}
 
 
+
+
+def remove_archive(cfg: Dict[str, Any], aid: int) -> Dict[str, Any]:
+    """将稿件从当前合集中移出。"""
+    if not aid:
+        raise ValueError("没有 aid，无法移出合集")
+    if not _csrf(cfg):
+        raise ValueError("缺少 bili_jct，无法通过合集接口的 csrf 校验")
+    body = quota.http_json(f"{MEM}/season/aid?id={int(aid)}",
+                           quota.cookie_string(cfg), referer=REFERER)
+    if body.get("code") != 0:
+        return {"season_id": 0, "season_title": ""}
+    d = body.get("data") or {}
+    ep = d.get("episode") or {}
+    ep_id = int(ep.get("id") or 0)
+    if ep_id:
+        resp = _post_form("/season/section/episode/delete", {"id": ep_id}, cfg)
+        if resp.get("code") == 0:
+            return {"season_id": 0, "season_title": ""}
+    # 兜底尝试 switch 到 0
+    _post_json("/season/switch", {"aid": int(aid), "season_id": 0, "section_id": 0, "title": ""}, cfg)
+    got = season_of_archive(cfg, aid)
+    if got["id"] != 0:
+        raise RuntimeError("移出合集失败，请稍后重试")
+    return {"season_id": 0, "season_title": ""}
+
+
+def set_archive_season(cfg: Dict[str, Any], aid: int, season_id: int, title: str = "") -> Dict[str, Any]:
+    """统一设置稿件所属合集：0=移出合集，>0=加入或切换到目标合集。"""
+    target = int(season_id or 0)
+    cur = season_of_archive(cfg, aid)
+    if cur["id"] == target:
+        return {"season_id": cur["id"], "season_title": cur["title"]}
+    if target <= 0:
+        return remove_archive(cfg, aid)
+    if cur["id"] > 0:
+        try:
+            return link_archive(cfg, aid, target, title)
+        except Exception:
+            pass
+    return add_archive(cfg, aid, target, title)
+
+
 def _post_form(path: str, form: Dict[str, Any], cfg: Dict[str, Any],
                base: str = MEM, with_csrf: bool = True) -> Dict[str, Any]:
     url = f"{base}{path}"
     if with_csrf:
         url += f"?ts={int(time.time() * 1000)}&csrf={_csrf(cfg)}"
     data = urllib.parse.urlencode(form).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "User-Agent": quota.UA,
-        "Referer": REFERER,
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Cookie": quota.cookie_string(cfg),
-    })
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        raw = resp.read().decode("utf-8", "ignore")
+    raw = quota.http_raw(
+        url, method="POST", cookie=quota.cookie_string(cfg), timeout=30, referer=REFERER,
+        data=data, extra_headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
     try:
         value, _ = json.JSONDecoder().raw_decode(raw.lstrip())
     except ValueError:
