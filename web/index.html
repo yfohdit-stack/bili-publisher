@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>B站投稿台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23fb7299'/%3E%3Cpath d='M9 10.5v11a1 1 0 0 0 1.5.86l9-5.5a1 1 0 0 0 0-1.72l-9-5.5A1 1 0 0 0 9 10.5z' fill='%23fff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=1271">
+<link rel="stylesheet" href="/static/style.css?v=1272">
 </head>
 <body>
 
@@ -83,7 +83,7 @@
   <div class="view-head">
     <div class="eyebrow" id="viewEyebrow">Workspace</div>
     <h1 class="view-title" id="viewTitle">开始今天的投稿</h1>
-    <p class="view-sub" id="viewSub">填写稿件、加入队列，程序会按顺序自动上传。账号额度、失败重试与定时发布都在后台替你把关。</p>
+    <p class="view-sub" id="viewSub">填写稿件、加入队列，程序会按顺序自动上传。</p>
   </div>
   <!-- 接口限流冷却提示：封面 -702 每次等 1 分钟；预上传 406/429 每次等 5 分钟，
        406 的「10 分钟内投稿过多」是风控窗口成因，窗口内 5min / 10min 各探一次 -->
@@ -150,7 +150,7 @@
       </div>
 
       <div class="field">
-        <span class="label">封面 <span class="counter">不选则从视频抽帧</span></span>
+        <span class="label">封面</span>
         <div class="cover-slot">
           <div class="cover-preview" id="coverPreview">无封面</div>
           <div class="cover-actions">
@@ -170,7 +170,7 @@
           <select class="select" id="tidSelect"></select>
         </div>
         <div class="field">
-          <label class="label" for="publishAt">定时发布 <span class="counter">只能选未来时间</span></label>
+          <label class="label" for="publishAt">定时发布</label>
           <input class="input" type="datetime-local" id="publishAt">
         </div>
       </div>
@@ -519,7 +519,7 @@
       </label>
       <label class="checkline">
         <input type="checkbox" id="autoResume" checked>
-        <span>额度恢复后自动继续投稿 <span class="counter">免手动点「继续队列」，重启后也自动恢复队列</span></span>
+        <span>额度恢复后自动继续投稿</span>
       </label>
       <label class="checkline">
         <input type="checkbox" id="overdueGuard">
@@ -546,7 +546,6 @@
         </div>
       </div>
       <button class="ghost-btn" id="btnCleanNow" type="button" style="width:100%;">立即清理已成功任务的副本</button>
-      <div class="hint">只删程序落盘的副本，不动原始文件。</div>
     </div>
 
     <div class="set-card" id="secLine">
@@ -573,7 +572,6 @@
         </select>
       </div>
       <div class="kv-box">
-        <div class="kv"><span class="k">调度说明</span><span class="v">只选 CDN 厂商，落地 IP 由 CDN 调度</span></div>
         <div class="kv"><span class="k">官方接口</span><span class="v" id="envOfficial">检测中</span></div>
         <div class="kv"><span class="k">ffmpeg 抽帧</span><span class="v" id="envFfmpeg">检测中</span></div>
       </div>
@@ -606,19 +604,18 @@
       </div>
       <label class="checkline">
         <input type="checkbox" id="notifyEnabled" checked>
-        <span>启用推送 <span class="counter">不填地址就完全不触发，推送失败不影响投稿</span></span>
+        <span>启用推送</span>
       </label>
       <div class="field">
         <label class="label">推送哪些事件</label>
         <div class="notify-events-grid">
-          <label class="checkline"><input type="checkbox" id="notifyEvTask" checked><span>投稿结果（成功 / 失败 / 被拦下）</span></label>
+          <label class="checkline"><input type="checkbox" id="notifyEvTask" checked><span>投稿结果</span></label>
           <label class="checkline"><input type="checkbox" id="notifyEvRate" checked><span>接口限流 / 队列卡住</span></label>
           <label class="checkline"><input type="checkbox" id="notifyEvQuota" checked><span>24h 额度满 / 封禁暂停</span></label>
           <label class="checkline"><input type="checkbox" id="notifyEvResume" checked><span>额度恢复、自动续投</span></label>
         </div>
       </div>
       <button class="ghost-btn" id="btnNotifyTest" type="button" style="width:100%;">发送测试通知</button>
-      <div class="hint">兼容企业微信 / 钉钉 / 飞书 / Server酱 / Telegram；其它地址发通用 JSON（app / event / level / title / text）。</div>
     </div>
 
     <div class="set-card" id="secAuth">
@@ -651,7 +648,7 @@
           <input class="input" id="webAuthPass" type="password" autocomplete="new-password" placeholder="掩码表示不修改">
         </div>
       </div>
-      <div class="hint">开启 Token 后请用 <b>?token=你的token</b> 打开页面，首次校验通过会写入 Cookie，之后无需重复输入。保存后请立即用新链接验证，避免把自己锁在门外。</div>
+      <div class="hint">开启 Token 后请用 <b>?token=你的token</b> 打开页面，首次校验通过会写入 Cookie，之后无需重复输入。</div>
     </div>
 
     <div class="save-bar">
@@ -662,6 +659,6 @@
 
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="/static/app.js?v=1271"></script>
+<script src="/static/app.js?v=1272"></script>
 </body>
 </html>
