@@ -342,8 +342,8 @@ def quota_ban_until(cfg: Dict[str, Any], items: List[Dict[str, Any]],
         until = newest + max(1, int(hours)) * 3600
         if until > saved:
             saved = _persist(until)
-    if count == 0:
-        # 只有额度真正归 0 才解除封禁
+    if count == 0 and saved <= now:
+        # 只有额度真正归 0 且封禁时刻已过才解除封禁
         return _persist(0.0) if saved else 0.0
     if saved > 0 and newest > 0:
         # 封禁中但窗口还有稿件：绝不因 count 降到 limit 以下就放行。
@@ -543,6 +543,63 @@ def check_quota(cfg: Dict[str, Any], account_key: Optional[str] = None) -> Dict[
             result["error"] = ""
             result["note"] = note + "；宽松模式放行，实际投稿数可能已接近上限"
     return result
+
+
+def trigger_submit_ban(cfg: Dict[str, Any],
+                       account_key: Optional[str] = None) -> Dict[str, Any]:
+    """投稿接口返回 137022（投稿过于频繁）时调用：触发 24h 投稿封禁。
+
+    按全部稿件（已发布 + 审核中 + 未通过，并参考本机账本）中最新一篇视频的
+    投稿时间 + quota_hours（默认 24 小时）计算解封时刻并落盘，供队列等待到点恢复。
+    """
+    from . import store as _store
+    hours = max(1, int(cfg.get("quota_hours") or 24))
+    limit = int(cfg.get("quota_limit") or 50)
+    now = time.time()
+    created: List[float] = []
+    remote_count = 0
+    try:
+        got = _creator_items(cfg, hours)
+        items = got.get("items") or []
+        remote_count = len(items)
+        created.extend(float(it["created"]) for it in items if it.get("created"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import ledger
+        key = account_key or _store.active_account_id() or ""
+        rows = ledger.recent(key, hours)
+        created.extend(float(r["ts"]) for r in rows if r.get("ts"))
+    except Exception:  # noqa: BLE001
+        pass
+
+    newest = max(created) if created else 0.0
+    ban_until = (newest + hours * 3600) if newest > 0 else (now + hours * 3600)
+    if ban_until <= now:
+        ban_until = now + 60.0
+    saved = float(cfg.get("quota_ban_until") or 0.0)
+    if saved > ban_until:
+        ban_until = saved
+    try:
+        _store.patch_config({"quota_ban_until": ban_until})
+    except Exception:  # noqa: BLE001
+        pass
+
+    when = time.strftime("%m-%d %H:%M", time.localtime(ban_until))
+    return {
+        "ok": False,
+        "logged_in": True,
+        "count": max(remote_count, 1 if newest > 0 else 0),
+        "limit": limit,
+        "hours": hours,
+        "newest_at": newest,
+        "quota_ban_until": ban_until,
+        "next_release_at": ban_until,
+        "error": (
+            f"投稿接口返回 137022（投稿过于频繁），已触发 B站 {hours}h 投稿封禁；"
+            f"需等待最新稿件过 {hours} 小时后自动恢复，预计 {when} 解除"
+        ),
+    }
 
 
 def quick_account(cfg: Dict[str, Any]) -> Dict[str, Any]:

@@ -643,6 +643,16 @@ def _pick_pending(skip: set):
         return fn()
 
 
+def _is_submit_ban_error(text: str) -> bool:
+    """投稿接口返回 137022（投稿过于频繁，请稍后再试）：B站已触发 24h 投稿封禁。"""
+    t = text or ""
+    if "投稿过于频繁" in t:
+        return True
+    if re.search(r"(?<![0-9A-Za-z])137022(?![0-9A-Za-z])", t):
+        return True
+    return False
+
+
 def _is_risk_error(text: str) -> bool:
     t = (text or "").lower()
     return any(k in t for k in ("-352", "-796", "-412", "风控", "验证码", "captcha",
@@ -1591,6 +1601,27 @@ def _handle(task: Dict[str, Any]) -> float:
         attempts = int(task.get("attempts") or 0) + 1
         max_attempts = int(task.get("max_attempts") or 2)
         err = f"{type(e).__name__}: {e}"
+        # v129.1：投稿接口返回 137022（投稿过于频繁）表示已触发 B站 24h 投稿封禁：
+        # 该稿件本身被拒收未发出，撤回本次占位、保留 queued 不消耗重试次数，
+        # 并按全部稿件中最新一篇的投稿时间 + 24h 暂停队列，到点自动恢复。
+        if _is_submit_ban_error(err):
+            if reserved["on"]:
+                try:
+                    ledger.release(acct_key, tid)
+                    reserved["on"] = False
+                except Exception:   # noqa: BLE001
+                    pass
+            q = quota.trigger_submit_ban(cfg, account_key=task.get("account_id"))
+            msg = str(q.get("error") or "触发 B站 24h 投稿封禁，等待最新稿件过 24 小时后恢复")
+            store.update_task(tid, status="queued",
+                              attempts=int(task.get("attempts") or 0),
+                              error=err, speed=0, stage="封禁等待", message=msg)
+            _log(tid, f"{msg}：{err[:160]}", "warn")
+            store.add_global_log(f"投稿触发 137022 封禁：{msg}", "warn")
+            pause_for_quota(q)
+            _summary(task, msg, "warn", push=False)
+            _clear_cancel(tid)
+            return 0.0
         # 额度占位收尾：只有「确定没走到提交阶段」才撤占位（406/429、验证码、
         # 预上传失败、用户取消都属于这一类）；已经进入提交阶段后失败，稿件可能
         # 已经发出去了，占位必须保留（uncertain），否则下一轮就会按旧列表放行。

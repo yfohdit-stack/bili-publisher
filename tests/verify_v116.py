@@ -104,7 +104,8 @@ html = read("web/index.html")
 
 check("存在 syncPublishAtMin（下限随时间刷新）", "function syncPublishAtMin" in js)
 check("存在 publishAtError（提交前校验）", "function publishAtError" in js)
-check("定时输入框带「只能选未来时间」提示", "只能选未来时间" in html)
+# v127.2 起界面清掉了「只能选未来时间」这类说明小字，护栏改为确认标签与输入框的绑定还在
+check("定时发布标签与输入框绑定未丢", 'for="publishAt"' in html and 'id="publishAt"' in html)
 check("聚焦时刷新下限", 'addEventListener("focus", syncPublishAtMin)' in js)
 check("提交前调用 publishAtError", "const paErr = publishAtError()" in js)
 
