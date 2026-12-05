@@ -18,7 +18,7 @@ import urllib.request
 from typing import Any, Dict, Tuple
 
 DEFAULT_TIMEOUT = 6.0
-EVENTS = ("task", "rate", "quota", "resume")
+EVENTS = ("task", "rate", "quota", "resume", "message")
 
 KIND_LABELS = {
     "auto": "自动识别",

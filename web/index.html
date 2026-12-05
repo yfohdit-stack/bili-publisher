@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>B站投稿台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23fb7299'/%3E%3Cpath d='M9 10.5v11a1 1 0 0 0 1.5.86l9-5.5a1 1 0 0 0 0-1.72l-9-5.5A1 1 0 0 0 9 10.5z' fill='%23fff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=1272">
+<link rel="stylesheet" href="/static/style.css?v=1290">
 </head>
 <body>
 
@@ -37,6 +37,10 @@
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5L12 11l2.5 2.5"/></svg>
       <span>自动投稿</span></button>
     <div class="rail-label">系统</div>
+    <button class="rail-item" data-view="messages" type="button">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v11H8l-4 3z"/></svg>
+      <span>消息中心</span>
+      <em class="rail-badge" id="railMsgBadge" hidden>0</em></button>
     <button class="rail-item" data-view="logs" type="button">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 4h16v16H4z"/><path d="M4 13h5l1.5 3h3L15 13h5"/></svg>
       <span>运行日志</span></button>
@@ -354,6 +358,29 @@
   </section>
 
   <!-- ================= 运行日志（独立视图） ================= -->
+  <section class="view-messages" id="viewMessages" hidden>
+    <div class="card msg-card">
+      <div class="msg-bar">
+        <div class="msg-tabs" id="msgTabs" role="tablist">
+          <button class="tab-btn" data-kind="all" type="button" role="tab"><span>全部</span><em class="tab-n" hidden>0</em></button>
+          <button class="tab-btn" data-kind="reply" type="button" role="tab"><span>回复我的</span><em class="tab-n" hidden>0</em></button>
+          <button class="tab-btn" data-kind="at" type="button" role="tab"><span>@我的</span><em class="tab-n" hidden>0</em></button>
+          <button class="tab-btn" data-kind="chat" type="button" role="tab"><span>私信</span><em class="tab-n" hidden>0</em></button>
+        </div>
+        <div class="msg-tools">
+          <input class="input msg-search" id="msgSearch" type="search" placeholder="筛选昵称或内容…">
+          <span class="msg-count" id="msgCount">0 条</span>
+          <label class="msg-switch" id="msgUnreadSwitch"><input type="checkbox" id="msgOnlyUnread"><span>只看未读</span></label>
+          <button class="ghost-btn" id="btnMsgRefresh" type="button">刷新</button>
+        </div>
+      </div>
+      <div class="msg-list" id="msgList"></div>
+      <div class="msg-foot">
+        <button class="ghost-btn" id="btnMsgMore" type="button" hidden>加载更多</button>
+      </div>
+    </div>
+  </section>
+
   <section class="view-logs" id="viewLogs" hidden>
     <div class="card log-card">
       <div class="card-head">
@@ -465,6 +492,7 @@
       <button type="button" class="drawer-tab" data-jump="secQuota">额度与文件</button>
       <button type="button" class="drawer-tab" data-jump="secLine">线路</button>
       <button type="button" class="drawer-tab" data-jump="secNotify">通知</button>
+      <button type="button" class="drawer-tab" data-jump="secMessages">消息</button>
       <button type="button" class="drawer-tab" data-jump="secAuth">鉴权</button>
     </nav>
 
@@ -513,18 +541,20 @@
       <div class="kv-box">
         <div class="kv"><span class="k">统计窗口</span><span class="v" id="quotaWindow">近 24 小时</span></div>
       </div>
-      <label class="checkline">
-        <input type="checkbox" id="quotaStrict" checked>
-        <span>额度严格模式 <span class="counter">统计不全就拦下</span></span>
-      </label>
-      <label class="checkline">
-        <input type="checkbox" id="autoResume" checked>
-        <span>额度恢复后自动继续投稿</span>
-      </label>
-      <label class="checkline">
-        <input type="checkbox" id="overdueGuard">
-        <span>本地定时稿件过期超过 <input class="inline-num" type="number" id="overdueMinutes" min="1" max="10080" step="1" value="30"> 分钟不自动投稿</span>
-      </label>
+      <div class="set-switches">
+        <label class="checkline">
+          <input type="checkbox" id="quotaStrict" checked>
+          <span>额度严格模式 <span class="counter">统计不全就拦下</span></span>
+        </label>
+        <label class="checkline">
+          <input type="checkbox" id="autoResume" checked>
+          <span>额度恢复后自动继续投稿</span>
+        </label>
+        <label class="checkline">
+          <input type="checkbox" id="overdueGuard">
+          <span>本地定时稿件过期超过 <input class="inline-num" type="number" id="overdueMinutes" min="1" max="10080" step="1" value="30"> 分钟不自动投稿</span>
+        </label>
+      </div>
 
       <div class="set-subhead">本地文件与清理</div>
       <div class="field">
@@ -582,30 +612,32 @@
         <div class="section-title">状态通知（Webhook）</div>
         <span class="set-badge" id="setNotifyBadge">未启用</span>
       </div>
-      <div class="field">
-        <label class="label" for="notifyUrl">Webhook 地址</label>
-        <input class="input" id="notifyUrl" placeholder="留空 = 完全不推送">
-      </div>
-      <div class="field">
-        <label class="label" for="notifyKind">机器人类型</label>
-        <select class="select" id="notifyKind">
-          <option value="auto">自动识别（推荐）</option>
-          <option value="wecom">企业微信机器人</option>
-          <option value="dingtalk">钉钉机器人</option>
-          <option value="feishu">飞书机器人</option>
-          <option value="serverchan">Server酱</option>
-          <option value="telegram">Telegram Bot</option>
-          <option value="raw">通用 JSON（自建 / n8n）</option>
-        </select>
-      </div>
-      <div class="field" id="notifyChatRow" hidden>
-        <label class="label" for="notifyChatId">Telegram chat_id</label>
-        <input class="input" id="notifyChatId" placeholder="例如 -1001234567890">
-      </div>
       <label class="checkline">
         <input type="checkbox" id="notifyEnabled" checked>
         <span>启用推送</span>
       </label>
+      <div class="field-row">
+        <div class="field">
+          <label class="label" for="notifyKind">机器人类型</label>
+          <select class="select" id="notifyKind">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="wecom">企业微信机器人</option>
+            <option value="dingtalk">钉钉机器人</option>
+            <option value="feishu">飞书机器人</option>
+            <option value="serverchan">Server酱</option>
+            <option value="telegram">Telegram Bot</option>
+            <option value="raw">通用 JSON（自建 / n8n）</option>
+          </select>
+        </div>
+        <div class="field" id="notifyChatRow" hidden>
+          <label class="label" for="notifyChatId">Telegram chat_id</label>
+          <input class="input" id="notifyChatId" placeholder="例如 -1001234567890">
+        </div>
+      </div>
+      <div class="field">
+        <label class="label" for="notifyUrl">Webhook 地址</label>
+        <input class="input" id="notifyUrl" placeholder="留空 = 完全不推送">
+      </div>
       <div class="field">
         <label class="label">推送哪些事件</label>
         <div class="notify-events-grid">
@@ -613,9 +645,43 @@
           <label class="checkline"><input type="checkbox" id="notifyEvRate" checked><span>接口限流 / 队列卡住</span></label>
           <label class="checkline"><input type="checkbox" id="notifyEvQuota" checked><span>24h 额度满 / 封禁暂停</span></label>
           <label class="checkline"><input type="checkbox" id="notifyEvResume" checked><span>额度恢复、自动续投</span></label>
+          <label class="checkline"><input type="checkbox" id="notifyEvMessage" checked><span>B站新消息</span></label>
         </div>
       </div>
       <button class="ghost-btn" id="btnNotifyTest" type="button" style="width:100%;">发送测试通知</button>
+    </div>
+
+    <div class="set-card" id="secMessages">
+      <div class="set-head">
+        <div class="section-title">消息中心</div>
+        <span class="set-badge" id="setMsgBadge">未启用</span>
+      </div>
+      <div class="set-switches">
+        <label class="checkline">
+          <input type="checkbox" id="msgEnabled" checked>
+          <span>启用消息中心</span>
+        </label>
+        <label class="checkline">
+          <input type="checkbox" id="msgPush" checked>
+          <span>把新消息推送到上面的 Webhook</span>
+        </label>
+        <label class="checkline">
+          <input type="checkbox" id="msgPollAll" checked>
+          <span>多账号时轮询所有已登录账号</span>
+        </label>
+      </div>
+      <div class="field">
+        <label class="label">接收哪些类型的通知</label>
+        <div class="notify-events-grid">
+          <label class="checkline"><input type="checkbox" id="msgKindReply" checked><span>回复我的</span></label>
+          <label class="checkline"><input type="checkbox" id="msgKindAt" checked><span>@我的</span></label>
+          <label class="checkline"><input type="checkbox" id="msgKindChat" checked><span>私信</span></label>
+        </div>
+      </div>
+      <div class="field">
+        <label class="label" for="msgPoll">检查新消息间隔（秒）</label>
+        <input class="input" id="msgPoll" type="number" min="30" max="3600" step="30" value="120">
+      </div>
     </div>
 
     <div class="set-card" id="secAuth">
@@ -659,6 +725,7 @@
 
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="/static/app.js?v=1272"></script>
+<div class="msg-lightbox" id="msgLightbox" hidden><img id="msgLightboxImg" alt="图片预览"></div>
+<script src="/static/app.js?v=1290"></script>
 </body>
 </html>

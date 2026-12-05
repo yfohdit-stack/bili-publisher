@@ -246,6 +246,9 @@
       toast("加载失败：" + e.message, "err", 5000);
     }
     startPolling();
+    // 未读角标：启动拉一次，之后每 2 分钟一次（服务端另有 60s 缓存，不会打爆接口）
+    loadMsgUnread(false);
+    setInterval(() => { if (document.visibilityState === "visible") loadMsgUnread(false); }, 120000);
   }
 
   function applyBootstrap(r, first) {
@@ -1792,6 +1795,16 @@
     if ($("notifyEvRate")) $("notifyEvRate").checked = ev.rate !== false;
     if ($("notifyEvQuota")) $("notifyEvQuota").checked = ev.quota !== false;
     if ($("notifyEvResume")) $("notifyEvResume").checked = ev.resume !== false;
+    if ($("notifyEvMessage")) $("notifyEvMessage").checked = ev.message !== false;
+    const mc = c.messages || {};
+    const mk = mc.kinds || {};
+    if ($("msgEnabled")) $("msgEnabled").checked = mc.enabled !== false;
+    if ($("msgKindReply")) $("msgKindReply").checked = mk.reply !== false;
+    if ($("msgKindAt")) $("msgKindAt").checked = mk.at !== false;
+    if ($("msgKindChat")) $("msgKindChat").checked = mk.chat !== false;
+    if ($("msgPush")) $("msgPush").checked = mc.push !== false;
+    if ($("msgPollAll")) $("msgPollAll").checked = mc.poll_all_accounts !== false;
+    if ($("msgPoll")) $("msgPoll").value = Number(mc.poll_seconds) || 120;
     syncNotifyRows();
     // v103：Web 访问鉴权（token / 密码回显为掩码，保存时后端会忽略掩码）
     const wa = c.web_auth || {};
@@ -1809,6 +1822,12 @@
       const nOn = !!($("notifyEnabled") && $("notifyEnabled").checked && $("notifyUrl") && $("notifyUrl").value.trim());
       nb.textContent = nOn ? "已启用" : "未启用";
       nb.classList.toggle("on", nOn);
+    }
+    const mb = $("setMsgBadge");
+    if (mb) {
+      const mOn = !!($("msgEnabled") && $("msgEnabled").checked);
+      mb.textContent = mOn ? "已启用" : "未启用";
+      mb.classList.toggle("on", mOn);
     }
     const ab = $("setAuthBadge");
     if (ab) {
@@ -1907,6 +1926,8 @@
       renderAccount(); renderAccounts(); renderQuota();
       // 概览数字属于账号：立刻作废并重取，避免还把上一个号的数字留在页面上
       refreshOverview("switch");
+      loadMsgUnread(true);
+      if (document.body.dataset.view === "messages") loadMessages(false);
       // 合集属于账号：清掉下拉里的旧选择，再按新账号的记忆/同名合集重建
       if ($("seasonSelect")) $("seasonSelect").value = "0";
       state.seasonsLoaded = false; state.seasonsError = "";
@@ -1950,6 +1971,8 @@
       if (prevActive !== state.activeAccount && $("seasonSelect")) $("seasonSelect").value = "0";
       renderAccount(); renderAccounts();
       refreshOverview("remove");
+      loadMsgUnread(true);
+      if (document.body.dataset.view === "messages") loadMessages(false);
       state.seasonsLoaded = false; state.seasonsError = "";
       await loadSeasons(true);
       toast("账号已删除", "ok");
@@ -2231,6 +2254,19 @@
           max_file_mb: Number($("maxFileMb") ? $("maxFileMb").value : 0) || 8192,
           max_parts: Number($("maxParts") ? $("maxParts").value : 0) || 20,
           upload_line: $("cfgUploadLine") ? $("cfgUploadLine").value : "bda2",
+          messages: {
+            enabled: $("msgEnabled") ? !!$("msgEnabled").checked : true,
+            kinds: {
+              reply: $("msgKindReply") ? !!$("msgKindReply").checked : true,
+              at: $("msgKindAt") ? !!$("msgKindAt").checked : true,
+              chat: $("msgKindChat") ? !!$("msgKindChat").checked : true,
+            },
+            push: $("msgPush") ? !!$("msgPush").checked : true,
+            poll_all_accounts: $("msgPollAll") ? !!$("msgPollAll").checked : true,
+            poll_seconds: Number($("msgPoll") ? $("msgPoll").value : 120) || 120,
+            page_size: Number((state.config && state.config.messages && state.config.messages.page_size) || 20),
+            push_max_per_round: Number((state.config && state.config.messages && state.config.messages.push_max_per_round) || 5),
+          },
           notify: {
             enabled: $("notifyEnabled") ? !!$("notifyEnabled").checked : true,
             url: $("notifyUrl") ? $("notifyUrl").value.trim() : "",
@@ -2241,6 +2277,7 @@
               rate: $("notifyEvRate") ? !!$("notifyEvRate").checked : true,
               quota: $("notifyEvQuota") ? !!$("notifyEvQuota").checked : true,
               resume: $("notifyEvResume") ? !!$("notifyEvResume").checked : true,
+              message: $("notifyEvMessage") ? !!$("notifyEvMessage").checked : true,
             },
           },
           web_auth: {
@@ -3450,7 +3487,7 @@
   }
 
   // 导航外观唯一入口：active / aria-current / 面包屑 / 页面标题 / 独立区块显隐
-  const STUDIO_VIEWS = ["workbench", "queue", "archive", "templates", "autopost", "logs"];
+  const STUDIO_VIEWS = ["workbench", "queue", "archive", "templates", "autopost", "messages", "logs"];
   const STUDIO_META = {
     workbench: ["工作台", "Workspace", "开始今天的投稿",
       "填写稿件、加入队列，程序会按顺序自动上传。"],
@@ -3462,6 +3499,8 @@
       "把常用的分区、标签、简介、合集与话题存成模板，下次一键套用。在新建投稿里点「存为模板」即可新增。"],
     autopost: ["自动投稿", "AutoPost", "录播自动投稿",
       "支持单独投稿或按场次合并分P，投成功后原件移入「已投稿」。"],
+    messages: ["消息中心", "Messages", "B站消息",
+      "读取账号在 B 站的回复、@ 与私信，可勾选接收哪几类，并把新消息推到通知机器人。"],
     logs: ["运行日志", "Logs", "运行日志",
       "程序上传、重试、风控拦截与账号额度变化都记录在这里。默认展示最近 150 条，随队列轮询自动更新。"],
   };
@@ -3490,6 +3529,8 @@
     if (ap) ap.hidden = view !== "autopost";
     const lg = $("viewLogs");
     if (lg) lg.hidden = view !== "logs";
+    const mg = $("viewMessages");
+    if (mg) mg.hidden = view !== "messages";
   }
 
   function currentStudioView() {
@@ -3514,6 +3555,7 @@
     if (view === "archive") loadArchives(o.page || state.archPage || 1);
     else if (view === "templates") renderTemplates();
     else if (view === "autopost") { apFill(); apRefresh(); }
+    else if (view === "messages") { loadMessages(false); loadMsgUnread(false); }
     else if (view === "logs") {
       fetchGlobalLogs();
       const b = $("globalLogBox");
@@ -3687,15 +3729,464 @@
       if (document.visibilityState !== "visible") return;
       const v = document.body.dataset.view;
       if (v === "workbench" || v === "archive") loadOverviewStats(v);
+      else if (v === "messages") loadMsgUnread(false);
     });
 
     syncStudioChrome("workbench");
     applyOverviewMode("workbench");
   }
 
+  /* ---------------------------------------------------------- 消息中心 */
+  const msgState = {
+    kind: "reply", nextCursor: "", items: [], hasMore: false, loading: false,
+    onlyUnread: false, keyword: "", unread: { reply: 0, at: 0, chat: 0 }, expanded: {},
+    chats: {},   // talker_id -> { open, loading, items, hasMore, nextSeqno, error }
+  };
+
+  function msgCfg() {
+    return (state.config && state.config.messages) || {};
+  }
+  function msgIsEnabled() {
+    const el = $("msgEnabled");
+    return el ? el.checked : msgCfg().enabled !== false;
+  }
+  function msgEnabledKinds() {
+    // 以设置面板当前勾选为准：未保存时也能立即看到效果，保存后两者一致
+    const k = (msgCfg().kinds) || {};
+    const box = { reply: "msgKindReply", at: "msgKindAt", chat: "msgKindChat" };
+    return ["reply", "at", "chat"].filter((x) => {
+      const el = $(box[x]);
+      return el ? el.checked : k[x] !== false;
+    });
+  }
+
+  function msgSyncTabs() {
+    const box = $("msgTabs");
+    if (!box) return;
+    const kinds = msgEnabledKinds();
+    if (msgState.kind !== "all" && kinds.length && kinds.indexOf(msgState.kind) < 0) {
+      msgState.kind = kinds[0];
+    }
+    const allTotal = kinds.reduce((acc, k) => acc + Number(msgState.unread[k] || 0), 0);
+    Array.from(box.querySelectorAll(".tab-btn[data-kind]")).forEach((b) => {
+      const k = b.dataset.kind;
+      const on = k === "all" ? kinds.length > 0 : kinds.indexOf(k) >= 0;
+      b.hidden = !on;
+      b.classList.toggle("active", k === msgState.kind);
+      b.setAttribute("aria-selected", k === msgState.kind ? "true" : "false");
+      const n = k === "all" ? allTotal : Number(msgState.unread[k] || 0);
+      const badge = b.querySelector(".tab-n");
+      if (badge) {
+        badge.textContent = n > 99 ? "99+" : String(n);
+        badge.hidden = !(n > 0);
+      }
+    });
+    // 逐条未读只有私信会话给，所以「只看未读」开关只在私信页出现
+    const sw = $("msgUnreadSwitch");
+    if (sw) {
+      sw.hidden = msgState.kind !== "chat";
+      if (msgState.kind !== "chat") {
+        const c = $("msgOnlyUnread");
+        if (c) c.checked = false;
+        msgState.onlyUnread = false;
+      }
+    }
+  }
+
+  function msgEmpty(text, sub) {
+    const box = $("msgList");
+    if (box) {
+      box.innerHTML = '<div class="msg-empty"><div class="t">' + esc(text) + "</div>" +
+        (sub ? '<div class="s">' + esc(sub) + "</div>" : "") + "</div>";
+    }
+    if ($("msgCount")) $("msgCount").textContent = "0 条";
+    const more = $("btnMsgMore");
+    if (more) more.hidden = true;
+  }
+
+  function msgSkeleton() {
+    let h = "";
+    for (let i = 0; i < 4; i++) {
+      h += '<div class="msg-skel"><div class="sk-av"></div><div class="sk-b">' +
+        '<div class="sk-l" style="width:32%"></div>' +
+        '<div class="sk-l" style="width:92%"></div>' +
+        '<div class="sk-l" style="width:60%"></div></div></div>';
+    }
+    return h;
+  }
+
+  function msgDayLabel(ts) {
+    if (!ts) return "更早";
+    const d = new Date(Number(ts) * 1000);
+    const now = new Date();
+    const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() &&
+      a.getDate() === b.getDate();
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (same(d, now)) return "今天";
+    if (same(d, yest)) return "昨天";
+    if (d.getFullYear() === now.getFullYear()) return (d.getMonth() + 1) + "月" + d.getDate() + "日";
+    return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日";
+  }
+
+  function msgChatBoxHtml(talkerId) {
+    const tid = String(talkerId || "");
+    const c = msgState.chats[tid];
+    if (!c || !c.open) return "";
+    let body = "";
+    if (c.loading && !(c.items && c.items.length)) {
+      body = '<div class="msg-chat-state">正在加载私信对话…</div>';
+    } else if (c.error && !(c.items && c.items.length)) {
+      body = '<div class="msg-chat-state">' + esc(c.error) + "</div>";
+    } else if (!c.items || !c.items.length) {
+      body = '<div class="msg-chat-state">暂无对话记录</div>';
+    } else {
+      const older = c.hasMore
+        ? '<button class="msg-chat-older" type="button" data-chat-older="' + esc(tid) + '"' +
+          (c.loading ? " disabled" : "") + ">" + (c.loading ? "加载中…" : "加载更早消息") + "</button>"
+        : "";
+      const rows = c.items.map((it) => {
+        const cls = "msg-bubble-row" + (it.is_self ? " self" : "");
+        const txt = it.content ? '<div class="msg-bubble">' + esc(it.content) + "</div>" : "";
+        const im = it.image
+          ? '<img class="msg-bubble-img" src="' + esc(it.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" data-preview-img="1" title="点击放大预览">'
+          : "";
+        return '<div class="' + cls + '">' + txt + im +
+          '<span class="msg-bubble-ts">' + esc(fmtTime(it.ts)) + "</span></div>";
+      }).join("");
+      body = older + rows;
+    }
+    return '<div class="msg-chat-box" data-chat-box="' + esc(tid) + '">' +
+      '<div class="msg-chat-head"><span>私信对话记录（仅查看）</span>' +
+      '<div class="msg-chat-head-actions">' +
+      '<button class="msg-copy-btn" type="button" data-chat-refresh="' + esc(tid) + '">刷新对话</button>' +
+      '<a class="msg-link" href="https://message.bilibili.com/#/whisper/talk/' + esc(tid) + '" target="_blank" rel="noopener noreferrer">去B站回复 ↗</a>' +
+      "</div></div>" +
+      '<div class="msg-chat-body">' + body + "</div></div>";
+  }
+
+  function msgCardHtml(m) {
+    const u = m.user || {};
+    const who = u.nickname || ("UID " + (u.mid || ""));
+    const ph = '<div class="msg-avatar msg-avatar-ph"' + (u.avatar ? ' style="display:none"' : "") + ">" +
+      esc((who || "?").slice(0, 1)) + "</div>";
+    const avatar = u.avatar
+      ? '<img class="msg-avatar" src="' + esc(u.avatar) + '" alt="" loading="lazy" referrerpolicy="no-referrer" ' +
+        'onerror="this.style.display=\'none\';if(this.nextElementSibling)this.nextElementSibling.style.display=\'flex\'">' + ph
+      : ph;
+    const kind = m.kind || msgState.kind;
+    const tag = '<span class="msg-tag k-' + esc(kind) + '">' + esc(m.kind_label || "") + "</span>";
+    const n = Number(m.unread || 0);
+    const counts = Number(m.counts || 0);
+    const unread = n > 0 ? '<span class="msg-unread">' + n + " 条未读</span>" : "";
+    const agg = !n && counts > 1 ? '<span class="msg-tag">' + counts + " 条</span>" : "";
+    const ctxParts = [];
+    if (m.business && kind !== "chat") ctxParts.push(esc(m.business));
+    if (m.title) ctxParts.push(esc(m.title));
+    const ctx = ctxParts.length ? '<div class="msg-ctx">' + ctxParts.join(" · ") + "</div>" : "";
+    const isChat = kind === "chat" && (m.talker_id || u.mid);
+    const tid = isChat ? String(m.talker_id || u.mid) : "";
+    const chatOpen = !!(isChat && msgState.chats[tid] && msgState.chats[tid].open);
+    const long = (m.content || "").length > 96;
+    const open = !!msgState.expanded[m.id];
+    const chatAttr = isChat ? ' data-chat-toggle="' + esc(tid) + '" title="点击展开/收起私信对话"' : "";
+    const content = m.content
+      ? '<div class="msg-content' + (open ? " full" : "") + (isChat ? " is-chat" : "") + '"' + chatAttr + ">" + esc(m.content) + "</div>"
+      : '<div class="msg-content msg-muted' + (isChat ? " is-chat" : "") + '"' + chatAttr + ">（无文本内容）</div>";
+    const toggle = long
+      ? '<button class="msg-more-btn" type="button" data-mid="' + esc(m.id) + '">' +
+        (open ? "收起" : "展开全部") + "</button>"
+      : "";
+    const img = m.image
+      ? '<img class="msg-thumb" src="' + esc(m.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" data-preview-img="1" title="点击放大预览">'
+      : "";
+    const primaryAct = isChat
+      ? '<button class="msg-chat-btn' + (chatOpen ? " open" : "") + '" type="button" data-chat-toggle="' + esc(tid) + '">' +
+        (chatOpen ? "收起对话" : "展开对话") + "</button>"
+      : (m.uri ? '<a class="msg-link" href="' + esc(m.uri) + '" target="_blank" rel="noopener noreferrer">在B站打开 ↗</a>' : "");
+    const copyContent = m.content
+      ? '<button class="msg-copy-btn" type="button" data-copy-text="' + esc(m.content) + '" data-copy-label="消息内容">复制内容</button>'
+      : "";
+    const copyUid = u.mid
+      ? '<button class="msg-copy-btn" type="button" data-copy-text="' + esc(String(u.mid)) + '" data-copy-label="UID">UID ' + esc(String(u.mid)) + "</button>"
+      : "";
+    const chatBox = isChat ? msgChatBoxHtml(tid) : "";
+    return '<article class="msg-item' + (n > 0 ? " unread" : "") + '">' + avatar +
+      '<div class="msg-main">' +
+      '<div class="msg-head"><b class="msg-who" title="' + esc(who) + '">' + esc(who) + "</b>" +
+      tag + unread + agg +
+      '<span class="msg-time">' + esc(fmtTime(m.ts)) + "</span></div>" +
+      ctx + content + img +
+      '<div class="msg-foot">' + primaryAct + copyContent + copyUid + toggle + "</div>" +
+      chatBox +
+      "</div></article>";
+  }
+
+  function msgRender() {
+    const box = $("msgList");
+    if (!box) return;
+    if (msgState.loading && !msgState.items.length) {
+      box.innerHTML = msgSkeleton();
+      return;
+    }
+    const kw = (msgState.keyword || "").trim().toLowerCase();
+    const view = msgState.items.filter((x) => {
+      if (msgState.onlyUnread && Number(x.unread || 0) <= 0) return false;
+      if (kw) {
+        const u = x.user || {};
+        const hay = [u.nickname || "", String(u.mid || ""), x.content || "", x.title || ""].join(" ").toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      return true;
+    });
+    if (!view.length) {
+      if (kw) {
+        msgEmpty("没有匹配「" + msgState.keyword.trim() + "」的消息", "清空搜索词即可查看全部已加载消息");
+      } else {
+        msgEmpty(msgState.onlyUnread ? "没有未读私信" : "暂时没有这类消息",
+          msgState.onlyUnread ? "取消「只看未读」可以查看全部会话" : "B站有新回复、@ 或私信时会出现在这里");
+      }
+      return;
+    }
+    let html = "";
+    let lastKey = "";
+    view.forEach((m) => {
+      const key = m.ts ? new Date(Number(m.ts) * 1000).toDateString() : "0";
+      if (key !== lastKey) {
+        html += '<div class="msg-date">' + esc(msgDayLabel(m.ts)) + "</div>";
+        lastKey = key;
+      }
+      html += msgCardHtml(m);
+    });
+    box.innerHTML = html;
+    const filtered = msgState.onlyUnread || !!kw;
+    if ($("msgCount")) {
+      $("msgCount").textContent = filtered
+        ? view.length + " / " + msgState.items.length + " 条"
+        : msgState.items.length + " 条";
+    }
+    const more = $("btnMsgMore");
+    if (more) more.hidden = !msgState.hasMore || filtered;
+  }
+
+  async function loadMessages(append) {
+    const box = $("msgList");
+    if (!box) return;
+    msgSyncTabs();
+    if (!msgIsEnabled()) {
+      msgEmpty("消息中心已在设置中关闭", "到「设置 → 通知」里重新打开即可");
+      return;
+    }
+    if (!msgEnabledKinds().length) {
+      msgEmpty("没有勾选任何消息类型", "到「设置 → 通知」里选择要接收的类型");
+      return;
+    }
+    if (msgState.loading) return;
+    msgState.loading = true;
+    if (!append) {
+      msgState.nextCursor = "";
+      msgState.items = [];
+      msgState.expanded = {};
+      msgState.chats = {};
+    }
+    msgRender();
+    try {
+      const ps = Number(msgCfg().page_size) || 20;
+      const curParam = append && msgState.nextCursor
+        ? "&cursor=" + encodeURIComponent(msgState.nextCursor)
+        : "";
+      const d = await api("/api/messages?kind=" + encodeURIComponent(msgState.kind) +
+                          "&ps=" + ps + curParam);
+      const got = (d && d.items) || [];
+      if (append) {
+        const seen = new Set(msgState.items.map((x) => x.id));
+        const extra = got.filter((x) => !seen.has(x.id));
+        msgState.items = msgState.items.concat(extra);
+      } else {
+        msgState.items = got;
+      }
+      msgState.nextCursor = (d && d.next_cursor) || "";
+      msgState.hasMore = !!(d && d.has_more && msgState.nextCursor);
+      msgState.loading = false;
+      msgRender();
+    } catch (e) {
+      msgState.loading = false;
+      if (append && msgState.items.length) {
+        toast("加载更多失败：" + (e.message || "未知错误"), "err");
+        msgRender();
+      } else {
+        msgState.items = [];
+        msgEmpty("读取失败：" + (e.message || "未知错误"));
+      }
+    }
+  }
+
+  async function loadChatThread(talkerId, older) {
+    const tid = String(talkerId || "");
+    if (!tid) return;
+    const cur = msgState.chats[tid] || { open: true, loading: false, items: [], hasMore: false, nextSeqno: 0, error: "" };
+    if (cur.loading) return;
+    cur.open = true;
+    cur.loading = true;
+    cur.error = "";
+    msgState.chats[tid] = cur;
+    msgRender();
+    try {
+      const seqParam = older && cur.nextSeqno ? "&end_seqno=" + encodeURIComponent(cur.nextSeqno) : "";
+      const d = await api("/api/messages/chat/" + encodeURIComponent(tid) + "?size=20" + seqParam);
+      const got = (d && d.items) || [];
+      if (older && cur.items.length) {
+        const seen = new Set(cur.items.map((x) => x.msg_key));
+        const extra = got.filter((x) => !seen.has(x.msg_key));
+        cur.items = extra.concat(cur.items);
+      } else {
+        cur.items = got;
+      }
+      cur.hasMore = !!(d && d.has_more && d.next_seqno);
+      cur.nextSeqno = Number((d && d.next_seqno) || 0);
+      cur.loading = false;
+      msgRender();
+      if (!older) {
+        const body = document.querySelector('[data-chat-box="' + tid + '"] .msg-chat-body');
+        if (body) body.scrollTop = body.scrollHeight;
+      }
+    } catch (e) {
+      cur.loading = false;
+      cur.error = "读取对话失败：" + (e.message || "未知错误");
+      if (older && cur.items.length) toast(cur.error, "err");
+      msgRender();
+    }
+  }
+
+  async function loadMsgUnread(force) {
+    if (!msgIsEnabled()) {
+      const b = $("railMsgBadge");
+      if (b) b.hidden = true;
+      return;
+    }
+    try {
+      const d = await api("/api/messages/unread" + (force ? "?force=1" : ""));
+      const n = Number(d.enabled_total || 0);
+      msgState.unread = {
+        reply: Number(d.reply || 0), at: Number(d.at || 0), chat: Number(d.chat || 0),
+      };
+      msgSyncTabs();
+      const b = $("railMsgBadge");
+      if (b) {
+        b.textContent = n > 99 ? "99+" : String(n);
+        b.hidden = !(n > 0);
+      }
+    } catch (e) {
+      // 角标失败静默：不影响主流程
+    }
+  }
+
+  function bindMessages() {
+    const tabs = $("msgTabs");
+    if (tabs) {
+      tabs.addEventListener("click", (e) => {
+        const b = e.target.closest(".tab-btn[data-kind]");
+        if (!b) return;
+        msgState.kind = b.dataset.kind;
+        msgSyncTabs();
+        loadMessages(false);
+      });
+    }
+    const refresh = $("btnMsgRefresh");
+    if (refresh) refresh.addEventListener("click", () => { loadMessages(false); loadMsgUnread(true); });
+    const more = $("btnMsgMore");
+    if (more) more.addEventListener("click", () => { if (msgState.nextCursor) loadMessages(true); });
+    const only = $("msgOnlyUnread");
+    if (only) only.addEventListener("change", () => { msgState.onlyUnread = only.checked; msgRender(); });
+    const search = $("msgSearch");
+    if (search) {
+      search.addEventListener("input", () => {
+        msgState.keyword = search.value || "";
+        msgRender();
+      });
+    }
+    const lb = $("msgLightbox");
+    const lbImg = $("msgLightboxImg");
+    if (lb) {
+      lb.addEventListener("click", () => { lb.hidden = true; if (lbImg) lbImg.removeAttribute("src"); });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !lb.hidden) { lb.hidden = true; if (lbImg) lbImg.removeAttribute("src"); }
+      });
+    }
+    const list = $("msgList");
+    if (list) {
+      list.addEventListener("click", (e) => {
+        const chatToggle = e.target.closest("[data-chat-toggle]");
+        if (chatToggle) {
+          const tid = chatToggle.dataset.chatToggle;
+          const cur = msgState.chats[tid];
+          if (cur && cur.open) {
+            cur.open = false;
+            msgRender();
+          } else if (cur && cur.items && cur.items.length) {
+            cur.open = true;
+            msgRender();
+          } else {
+            loadChatThread(tid, false);
+          }
+          return;
+        }
+        const chatRef = e.target.closest("[data-chat-refresh]");
+        if (chatRef) {
+          loadChatThread(chatRef.dataset.chatRefresh, false);
+          return;
+        }
+        const chatOlder = e.target.closest("[data-chat-older]");
+        if (chatOlder) {
+          loadChatThread(chatOlder.dataset.chatOlder, true);
+          return;
+        }
+        const img = e.target.closest("img[data-preview-img]");
+        if (img && lb && lbImg) {
+          lbImg.src = img.src;
+          lb.hidden = false;
+          return;
+        }
+        const cp = e.target.closest(".msg-copy-btn[data-copy-text]");
+        if (cp) {
+          const text = cp.dataset.copyText || "";
+          const label = cp.dataset.copyLabel || "内容";
+          if (text && navigator.clipboard) {
+            navigator.clipboard.writeText(text).then(() => toast("已复制" + label, "ok", 1800)).catch(() => {});
+          }
+          return;
+        }
+        const b = e.target.closest(".msg-more-btn[data-mid]");
+        if (!b) return;
+        const id = b.dataset.mid;
+        if (msgState.expanded[id]) delete msgState.expanded[id];
+        else msgState.expanded[id] = true;
+        msgRender();
+      });
+    }
+    // 设置里的开关一改，徽章与 Tab 立刻同步（不用等保存）
+    const mb = $("setMsgBadge");
+    const syncBadge = () => {
+      if (!mb) return;
+      const on = !!($("msgEnabled") && $("msgEnabled").checked);
+      mb.textContent = on ? "已启用" : "未启用";
+      mb.classList.toggle("on", on);
+    };
+    ["msgEnabled", "msgKindReply", "msgKindAt", "msgKindChat"].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener("change", () => {
+        syncBadge();
+        msgSyncTabs();
+        const app = document.querySelector(".app");
+        if (app && document.body.dataset.view === "messages") loadMessages(false);
+      });
+    });
+    syncBadge();
+  }
+
   initTheme();
   bind();
   bindStudio();
+  bindMessages();
   updateCounters();
   renderCoverPreview();
   boot();

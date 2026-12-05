@@ -21,8 +21,8 @@ from typing import Any, Dict, List, Tuple
 
 from flask import g, send_file, Flask, Response, jsonify, request, send_from_directory
 
-from . import (autopost, editor, ledger, login, media, notify, partitions,
-               quota, season, store, topic, worker)
+from . import (autopost, editor, ledger, login, media, messages, notify,
+               partitions, quota, season, store, topic, worker)
 from .channels import official
 
 BASE_DIR = store.BASE_DIR
@@ -30,7 +30,7 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 UPLOAD_DIR = os.path.join(store.DATA_DIR, "uploads")
 COVER_DIR = os.path.join(store.DATA_DIR, "covers")
 
-APP_VERSION = "v127.2"
+APP_VERSION = "v129"
 
 app = Flask(__name__, static_folder=WEB_DIR, static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = None  # 视频文件大，不限制
@@ -318,6 +318,7 @@ def _public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "delete_after": cfg.get("delete_after") or "off",
         # v103：状态通知与访问鉴权，统一给前端规整过的默认值
         "notify": notify.normalize(cfg),
+        "messages": messages.normalize(cfg.get("messages")),
         "web_auth": {
             "enabled": bool(wa.get("enabled")),
             "mode": str(wa.get("mode") or "token"),
@@ -650,12 +651,15 @@ def set_config():
     for k in ("quota_limit", "quota_hours", "max_attempts",
               "upload_line", "delete_after",
               "quota_strict", "max_file_mb", "max_parts",
-              "overdue_guard", "overdue_minutes", "auto_resume", "notify"):
+              "overdue_guard", "overdue_minutes", "auto_resume",
+              "notify", "messages"):
         if k not in body:
             continue
-        if k == "notify":
+        if k in ("notify", "messages"):
             if isinstance(body[k], dict):
-                patch[k] = body[k]
+                # 归一化后再落库：前端传什么都收敛成完整结构（越界值、非法类型都被夹住）
+                patch[k] = (notify.normalize(body[k]) if k == "notify"
+                            else messages.normalize(body[k]))
         else:
             patch[k] = body[k]
     # web_auth 的 token / 密码下发时是掩码，保存时必须忽略掩码与空值，
@@ -684,12 +688,15 @@ def set_config():
     store.patch_config(patch)
     if patch:
         store.add_global_log("设置已更新：" + "、".join(patch.keys()))
+    if "messages" in patch or "cookie" in patch:
+        messages.invalidate_unread_cache()
     # 打开「自动恢复队列」时，若当前是部署/重启留下的保护性暂停（boot），
     # 立即解除，不必等下次重启，改完设置就能生效。
     if body.get("auto_resume") is True and worker.pause_reason() == "boot":
         worker.pause(False)
         worker.wake()
     _account_cache["at"] = 0.0
+    messages.invalidate_unread_cache()
     acc = _account(force=True)     # 只打一次 nav：旧实现这里前后各查了一遍
     if "cookie" in patch and acc.get("logged_in"):
         # 手填 cookie 也归到账号体系里，避免切换账号后丢失
@@ -977,6 +984,7 @@ def accounts_remove():
     except Exception:   # noqa: BLE001
         pass
     _account_cache["at"] = 0.0
+    messages.invalidate_unread_cache()
     worker.refresh_quota()
     return jsonify({"ok": True, "accounts": store.list_accounts(),
                     "active": store.active_account_id(), "account": _account(force=True)})
@@ -1553,6 +1561,72 @@ def api_archives():
     return jsonify({"ok": True, **data})
 
 
+@app.get("/api/messages/unread")
+def api_messages_unread():
+    """未读数汇总（通知 + 私信）。顶栏角标用，带 60s 缓存。"""
+    cfg = store.account_cfg(store.active_account_id())
+    force = request.args.get("force") in ("1", "true", "yes")
+    try:
+        data = messages.unread(cfg, force=force)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:200]}), 502
+    return jsonify(data)
+
+
+@app.get("/api/messages")
+def api_messages_list():
+    """某一类消息列表。?kind=all|reply|at|chat&pn=1&ps=20&cursor=..."""
+    cfg = store.account_cfg(store.active_account_id())
+    opt = messages.normalize(cfg.get("messages"))
+    if not opt["enabled"]:
+        return jsonify({"ok": False, "error": "消息中心已关闭", "items": []})
+    kind = (request.args.get("kind") or "reply").strip()
+    if kind not in messages.ALL_KINDS:
+        return jsonify({"ok": False, "error": "未知的消息类型：%s" % kind, "items": []}), 400
+    if kind == "all":
+        if not messages.enabled_kinds(opt):
+            return jsonify({"ok": False, "error": "未勾选任何消息类型", "items": []})
+    elif not opt["kinds"].get(kind):
+        return jsonify({"ok": False, "error": "该类型未勾选接收", "items": []})
+    pn = max(1, int(request.args.get("pn") or 1))
+    ps = min(50, max(5, int(request.args.get("ps") or opt["page_size"])))
+    cursor = (request.args.get("cursor") or "").strip()
+    try:
+        data = messages.list_messages(cfg, kind, pn, ps, cursor=cursor, enrich_all=True)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:200], "items": []}), 502
+    return jsonify(data)
+
+
+@app.get("/api/messages/chat/<int:talker_id>")
+def api_messages_chat_detail(talker_id: int):
+    """拉取某个私信对象的历史对话消息，供界面内嵌展开。"""
+    cfg = store.account_cfg(store.active_account_id())
+    opt = messages.normalize(cfg.get("messages"))
+    if not opt["enabled"]:
+        return jsonify({"ok": False, "error": "消息中心已关闭", "items": []})
+    if not opt["kinds"].get("chat"):
+        return jsonify({"ok": False, "error": "私信类型未勾选接收", "items": []})
+    size = min(50, max(5, int(request.args.get("size") or 20)))
+    end_seqno = max(0, int(request.args.get("end_seqno") or 0))
+    try:
+        data = messages.fetch_session_msgs(cfg, talker_id, size=size, end_seqno=end_seqno)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:200], "items": []}), 502
+    return jsonify(data)
+
+
+@app.post("/api/messages/push")
+def api_messages_push():
+    """手动触发一次推送（平时由后台轮询自动推）。"""
+    cfg = store.account_cfg(store.active_account_id())
+    try:
+        res = messages.push_new(cfg)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:200]}), 502
+    return jsonify({"ok": True, **res})
+
+
 @app.get("/api/archive/<int:aid>")
 def api_archive_detail(aid: int):
     """稿件详情（编辑表单用）。
@@ -1812,6 +1886,43 @@ def autopost_scan():
     return jsonify({"ok": True})
 
 
+_msg_poller_started = False
+
+
+def _messages_poll_loop() -> None:
+    """后台轮询新消息并推到 Webhook。失败静默，不影响投稿主流程。"""
+    while True:
+        interval = 120
+        try:
+            root_cfg = store.load_config()
+            opt = messages.normalize(root_cfg.get("messages"))
+            interval = opt["poll_seconds"]
+            if opt["enabled"] and opt["push"] and messages.enabled_kinds(opt):
+                accounts = [a for a in (root_cfg.get("accounts") or [])
+                            if (a.get("cookie") or {}).get("sessdata")]
+                if opt.get("poll_all_accounts") and len(accounts) > 1:
+                    for idx, acc in enumerate(accounts):
+                        try:
+                            acfg = store.account_cfg(acc.get("id") or "")
+                            label = acc.get("uname") or acc.get("id") or ""
+                            res = messages.push_new(acfg, account_label=label)
+                            if res.get("pushed"):
+                                store.add_log(None, "消息中心（%s）：推送了 %d 条新消息"
+                                              % (label, res["pushed"]), "info")
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if idx + 1 < len(accounts):
+                            time.sleep(1.0)
+                else:
+                    acfg = store.account_cfg(store.active_account_id())
+                    res = messages.push_new(acfg)
+                    if res.get("pushed"):
+                        store.add_log(None, "消息中心：推送了 %d 条新消息" % res["pushed"], "info")
+        except Exception:  # noqa: BLE001  轮询线程绝不能因单次异常退出
+            pass
+        time.sleep(max(30, interval))
+
+
 def create_app() -> Flask:
     store.init_db()
     os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -1822,6 +1933,11 @@ def create_app() -> Flask:
         _prefetch_started = True
         t = threading.Thread(target=_stats_prefetch_loop, name="stats-prefetch", daemon=True)
         t.start()
+    global _msg_poller_started
+    if not _msg_poller_started:
+        _msg_poller_started = True
+        threading.Thread(target=_messages_poll_loop, name="messages-poller",
+                         daemon=True).start()
     worker.start()
     autopost.start()
     return app

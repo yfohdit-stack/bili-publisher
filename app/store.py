@@ -60,7 +60,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # 显式写进默认配置，保证全新安装也能在设置里看到并可保存。
     "notify": {"enabled": True, "url": "", "kind": "auto", "chat_id": "",
                "timeout": 6, "events": {"task": True, "rate": True,
-                                        "quota": True, "resume": True}},
+                                        "quota": True, "resume": True,
+                                        "message": True}},
+    # 消息中心：读取 B站 回复/@/私信，并可把新消息推到上面的 Webhook。
+    # kinds 既决定界面显示哪几类，也决定推送哪几类。
+    "messages": {"enabled": True,
+                 "kinds": {"reply": True, "at": True, "chat": True},
+                 "poll_seconds": 120, "page_size": 20,
+                 "push": True, "push_max_per_round": 5, "poll_all_accounts": True},
     "web_auth": {"enabled": False, "mode": "token", "token": "",
                  "username": "", "password": ""},
     # v112：录播自动投稿（多规则）。每条规则独立配置监视目录/模式/模板/账号。
@@ -278,6 +285,7 @@ def account_cfg(account_id: Optional[str]) -> Dict[str, Any]:
         if a.get("id") == account_id:
             out = dict(cfg)
             out["cookie"] = _clean_cookie(a.get("cookie"))
+            out["active_account"] = account_id
             out["account"] = {"mid": a.get("mid") or 0, "uname": a.get("uname") or "",
                               "face": a.get("face") or ""}
             return out
@@ -452,8 +460,16 @@ CREATE TABLE IF NOT EXISTS autopost_seen (
     title      TEXT DEFAULT '',
     created_at REAL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS message_pushed (
+    account_key TEXT NOT NULL,
+    msg_id      TEXT NOT NULL,
+    ts          REAL NOT NULL DEFAULT 0,
+    pushed_at   REAL NOT NULL,
+    PRIMARY KEY (account_key, msg_id)
+);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_logs_task ON logs(task_id);
+CREATE INDEX IF NOT EXISTS idx_msg_pushed_at ON message_pushed(account_key, pushed_at);
 """
 
 
@@ -1142,3 +1158,77 @@ def autopost_prune(days: int = 30) -> int:
             conn.rollback()
             raise
     return removed
+
+
+# ---- 消息中心推送去重持久化 ---------------------------------------------
+_MSG_BASELINE_ID = "__baseline__"
+_MSG_PUSHED_KEEP = 5000
+
+
+def msg_has_baseline(account_key: str) -> bool:
+    with _lock:
+        row = connect().execute(
+            "SELECT 1 FROM message_pushed WHERE account_key = ? LIMIT 1",
+            (str(account_key),),
+        ).fetchone()
+    return row is not None
+
+
+def msg_mark_baseline(account_key: str) -> None:
+    now = time.time()
+    with _lock:
+        conn = connect()
+        conn.execute(
+            "INSERT OR IGNORE INTO message_pushed (account_key, msg_id, ts, pushed_at) "
+            "VALUES (?, ?, 0, ?)",
+            (str(account_key), _MSG_BASELINE_ID, now),
+        )
+        conn.commit()
+
+
+def msg_filter_unpushed(account_key: str, ids: List[str]) -> List[str]:
+    if not ids:
+        return []
+    uniq = list(dict.fromkeys(str(i) for i in ids if i))
+    seen: set = set()
+    with _lock:
+        conn = connect()
+        for off in range(0, len(uniq), 400):
+            chunk = uniq[off:off + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT msg_id FROM message_pushed WHERE account_key = ? AND msg_id IN ({marks})",
+                [str(account_key)] + chunk,
+            ).fetchall()
+            for r in rows:
+                seen.add(r["msg_id"])
+    return [i for i in uniq if i not in seen]
+
+
+def msg_mark_pushed(account_key: str, items: List[tuple]) -> None:
+    if not items:
+        return
+    now = time.time()
+    acc = str(account_key)
+    with _lock:
+        conn = connect()
+        conn.executemany(
+            "INSERT OR IGNORE INTO message_pushed (account_key, msg_id, ts, pushed_at) "
+            "VALUES (?, ?, ?, ?)",
+            [(acc, str(mid), float(ts or 0), now) for mid, ts in items if mid],
+        )
+        # 超过上限时保留基线标记与最近 _MSG_PUSHED_KEEP 条记录
+        cnt_row = conn.execute(
+            "SELECT COUNT(*) AS n FROM message_pushed WHERE account_key = ?",
+            (acc,),
+        ).fetchone()
+        if cnt_row and int(cnt_row["n"]) > _MSG_PUSHED_KEEP + 200:
+            conn.execute(
+                "DELETE FROM message_pushed WHERE account_key = ? AND msg_id != ? "
+                "AND msg_id NOT IN ("
+                "  SELECT msg_id FROM message_pushed WHERE account_key = ? AND msg_id != ? "
+                "  ORDER BY pushed_at DESC LIMIT ?"
+                ")",
+                (acc, _MSG_BASELINE_ID, acc, _MSG_BASELINE_ID, _MSG_PUSHED_KEEP),
+            )
+        conn.commit()

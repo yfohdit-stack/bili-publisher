@@ -1,6 +1,16 @@
-# 演进与关键设计（v98 → v127.2）
+# 演进与关键设计（v98 → v129）
 
-> 本文档记录本项目的核心演进与关键设计，便于接手维护。代码版本以 `app/server.py` 中的 `APP_VERSION` 为准（当前 **v127.2**）。
+> 本文档记录本项目的核心演进与关键设计，便于接手维护。代码版本以 `app/server.py` 中的 `APP_VERSION` 为准（当前 **v129**）。
+
+## 〇、v128/v129 要点（2026-12）：B站消息中心 + Webhook 新消息事件
+
+新增 `app/messages.py`：读取 B站「回复我的 / @我的 / 私信」三类互动，左侧导航独立「消息中心」页面 + 顶栏未读数角标（60s 缓存），新消息可推到同一个 Webhook。
+
+- **只读零副作用**：只读取与展示，不发送、不删除、不标记已读（B站侧已读接口已下线），对账号无写入操作。
+- **复用投稿请求层**：走 `quota.http_raw`（浏览器 TLS 指纹 + 412/429 退避），与投稿共用一套重试逻辑。
+- **去重与限额**：按 `msg_id` + 账号在 `message_pushed` 表去重；单轮最多推 5 条防刷屏；私信对端昵称按 mid 走 card 接口补齐并长期缓存（单次最多补 8 个，防触发风控）。
+- **配置**：`store.DEFAULT_CONFIG` 新增 `messages` 段（`enabled / kinds / poll_seconds / page_size / push / push_max_per_round / poll_all_accounts`）；`notify.EVENTS` 增加 `message` 事件；server 新增 `/api/messages`、`/api/messages/unread` 路由与设置保存/登录后的缓存失效。
+- 新增 `tests/verify_messages.py`（离线，覆盖三类来源归一、去重、分页、推送上限等）。
 
 ## 〇、v127.2 要点（2026-12-04）：清掉一批说明性小字
 

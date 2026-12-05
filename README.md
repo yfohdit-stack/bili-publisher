@@ -2,7 +2,7 @@
 
 一个跑在自己电脑上的 B站投稿面板。浏览器里拖视频、填标题分区、排进队列，软件按**单线程顺序**帮你投出去。
 
-> 当前版本：**v117**（见 `app/server.py` 中的 `APP_VERSION`）。
+> 当前版本：**v129**（见 `app/server.py` 中的 `APP_VERSION`）。
 > 仅用于个人本地投稿，凭据只存在本机，不上传任何地方。
 
 ## 功能
@@ -22,7 +22,8 @@
 - **定时发布**：距现在 10 分钟以上交给 B站定时，不足则在本地等到点再投
 - **封面**：可用自己的图，也可从视频自动抽一帧
 - **模板**：把分区、标签、简介存成模板，下次一键套用
-- **状态通知（Webhook）**：投稿结果、限流卡住、额度封禁、自动恢复都会推到机器人，不用盯浏览器
+- **状态通知（Webhook）**：投稿结果、限流卡住、额度封禁、自动恢复、B站新消息都会推到机器人，不用盯浏览器
+- **消息中心（v128/v129）**：左侧导航独立页面，读取 B站「回复我的 / @我的 / 私信」，顶栏未读数角标；新消息可推 Webhook。只读零副作用——不发送、不删除、不标记已读
 - **Web 访问鉴权**：可选 Token / Basic Auth，局域网或公网暴露时保护 Cookie 与投稿入口
 - **扫码登录**：B站 APP 扫码，Cookie 自动写入本机
 
@@ -127,7 +128,16 @@ B站定时实际只要求**至少提前 5 分钟**。程序取一倍余量，阈
 | Telegram Bot | `{"chat_id":"…","text":"…"}`（URL 里带 bot token，另填 chat_id） |
 | 其它（自建 / n8n） | `{"app","event","level","title","text","content","timestamp"}` |
 
-事件可以逐个关：投稿结果、限流卡住、额度/封禁暂停、额度恢复自动续投。改完点「发送测试通知」会直接拿输入框里的地址试发一次，不用先保存。配置项在 `data/config.json` 的 `notify` 段：`enabled / url / kind / chat_id / timeout / events`。
+事件可以逐个关：投稿结果、限流卡住、额度/封禁暂停、额度恢复自动续投、B站新消息（`message`）。改完点「发送测试通知」会直接拿输入框里的地址试发一次，不用先保存。配置项在 `data/config.json` 的 `notify` 段：`enabled / url / kind / chat_id / timeout / events`。
+
+## 消息中心（v128/v129）
+
+左侧导航「消息中心」把 B站的三类互动收在一处：**回复我的 / @我的 / 私信**，顶栏有未读数角标（60 秒缓存，不会每次都打接口）。可只看未读、按类切换、分页翻看。
+
+- **只读零副作用**：只读取与展示，不发送、不删除、不标记已读（B站侧已读接口已下线），对账号没有任何写入操作。
+- **复用投稿请求层**：走 `quota.http_raw`，浏览器 TLS 指纹 + 412/429 退避，与投稿共用一套重试逻辑，不另起炉灶。
+- **推送可选**：新消息可推到上面同一个 Webhook（`notify.events.message`），单轮最多推 5 条防刷屏，按 `msg_id` 数据库去重。可在「设置 → 消息中心」分别开关三类、设检查间隔（30~3600 秒，默认 120）、多账号是否全轮询。
+- 配置项在 `data/config.json` 的 `messages` 段：`enabled / kinds / poll_seconds / page_size / push / push_max_per_round / poll_all_accounts`。
 
 ## Web 访问鉴权
 
@@ -170,6 +180,7 @@ bili-publisher/
 │   ├── quota.py          登录态 + 24h 投稿数统计 + 封禁状态机
 │   ├── store.py          配置 + SQLite（任务/日志/模板）+ 多账号体系 + notify/web_auth 默认
 │   ├── notify.py         Webhook 底层（识别 / 组包 / POST / dispatch，纯标准库）
+│   ├── messages.py       B站消息中心：回复/@/私信读取 + 未读角标 + 新消息推送（v128+，只读）
 │   ├── ledger.py         本机投稿账本（补 24h 额度的「未确认」部分，去重计数）
 │   ├── media.py          ffprobe 探测、封面抽帧/归一化
 │   ├── partitions.py     分区列表（实时取 archive/pre 接口，含兜底白名单）
@@ -230,6 +241,7 @@ Token 模式用 `?token=你的token` 重新打开；Basic 模式在浏览器弹�
 
 ## 目录说明
 
-- `docs/CHANGELOG.md`：v98 → v120 的演进与关键设计（24h 封禁状态机、自动续投、Webhook、Web 鉴权、单通道、录播自动投稿等）
+- `docs/CHANGELOG.md`：v98 → v129 的演进与关键设计（24h 封禁状态机、自动续投、Webhook、Web 鉴权、单通道、录播自动投稿、消息中心等）
 - `docs/V103-webhook-auth.md`：v103 设计与实现说明（Webhook 通知、Web 访问鉴权、定时阈值修正）
-- `tests/`：回归断言脚本，改完代码跑一遍最新的几个即可。离线的 `verify_v*.py`（v96 ~ v120 各版本回归 + 自动投稿 / 节流 / 缓存专项）覆盖额度判定、节流、缓存、Webhook、鉴权、录播归档等，不访问 B站接口；`verify_ui_v103 / v116 / v117.py` 用 Playwright 真开浏览器点页面，需要先 `python run.py` 起服务（默认连 5277 端口）
+- `docs/自动投稿模块优化报告-v118.md`：v118 自动投稿扫描热路径优化（批量 seen / scandir / probe 缓存 / 并行探测）的设计与验证
+- `tests/`：回归断言脚本，改完代码跑一遍最新的几个即可。离线的 `verify_v*.py`（v96 ~ v129 各版本回归 + 自动投稿 / 节流 / 缓存 / 消息专项）覆盖额度判定、节流、缓存、Webhook、鉴权、录播归档、消息中心等，不访问 B站接口；`verify_ui_v103 / v116 / v117.py` 用 Playwright 真开浏览器点页面，需要先 `python run.py` 起服务（默认连 5277 端口）
