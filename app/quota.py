@@ -305,55 +305,57 @@ def next_release_at(items: List[Dict[str, Any]], hours: int,
     return ts[need - 1] + max(1, int(hours)) * 3600
 
 
+# 封禁解除缓冲：B站口径是「窗口内最新一篇 + 24h」，但实测边缘时刻仍可能被拒，
+# 统一多等 15 分钟再放行（用户口径：等待 24 小时 15 分钟）。
+BAN_BUFFER_SECS = 15 * 60
+
+
 def quota_ban_until(cfg: Dict[str, Any], items: List[Dict[str, Any]],
                     hours: int, count: int, limit: int,
-                    trustworthy: bool = True) -> float:
+                    trustworthy: bool = True,
+                    account_key: Optional[str] = None) -> float:
     """维护「24h 投稿封禁」状态，返回封禁截止时刻（0 = 未封禁）。
 
-    B站实际规则：近 24h 投稿数一旦达到 n+1（超过上限），账号会被封禁投稿，
-    封禁期内即使老稿陆续滑出、额度降到 n 以下也不放行，必须等窗口里的稿件
-    全部过期、额度归 0 才能恢复。所以：
+    B站实际规则：近 24h 投稿数一旦达到 n+1（超过上限），账号会被封禁投稿。
 
-    - 触发：count > limit 时，截止 = 窗口内「最新一篇」ctime + hours，
-      也就是额度归 0 的那一刻（不是最早一篇滑出、腾出一个空位的时刻）。
-    - 封禁中：沿用已存截止时刻，绝不因为 count 变小而缩短或解除。
-    - 解除：count == 0 时清除封禁。
+    - 触发：count > limit 时，截止 = 窗口内「最新一篇」ctime + hours + 15 分钟缓冲。
+    - 解除：**上一轮封禁到点就直接放行**，放行前不再拿 B站列表复核一遍。
+      旧逻辑在「封禁中」分支里把已过期的截止重新算成 newest + 24h，列表里只要
+      还剩几篇（人工测试投的、或接口只回了部分数据），账号就被再锁一天。
+      真要还封着，下一次投稿返回的 137022 会重新写进来。
     - 状态落盘到 config，重启/升级/多进程都不会丢。
-    - 统计不完整（trustworthy=False）时不新设也不清除，沿用旧值，避免
-      用一份偏小/偏大的数字把账号锁死或误放行。
     """
     from . import store as _store
-    saved = float(cfg.get("quota_ban_until") or 0.0)
-    if not trustworthy:
-        return saved
-    created = [float(it["created"]) for it in items if it.get("created")]
-    newest = max(created) if created else 0.0
+    acct = account_key or cfg.get("active_account") or None
+    saved = _store.get_account_ban(acct, cfg)
     now = time.time()
 
     def _persist(v: float) -> float:
         try:
-            _store.patch_config({"quota_ban_until": v})
+            _store.set_account_ban(acct, v)
         except Exception:          # noqa: BLE001  写盘失败也不能放行本次投稿
             pass
         return v
 
-    # 触发/续期：截止时刻始终指向「窗口内最新一篇 + hours」，即额度归零那一刻
+    # 统计不完整（trustworthy=False）时不新设封禁，但「到点放行」照常生效：
+    # 真要还封着，下一次投稿的 137022 会重新写进来。
+    if not trustworthy:
+        if saved > 0 and saved <= now:
+            return _persist(0.0)
+        return saved
+
+    created = [float(it["created"]) for it in items if it.get("created")]
+    newest = max(created) if created else 0.0
+
+    # 触发/续期：截止时刻指向「窗口内最新一篇 + hours」，即额度归零那一刻
     if count > limit and newest > 0:
-        until = newest + max(1, int(hours)) * 3600
+        until = newest + max(1, int(hours)) * 3600 + BAN_BUFFER_SECS
         if until > saved:
             saved = _persist(until)
-    if count == 0 and saved <= now:
-        # 只有额度真正归 0 且封禁时刻已过才解除封禁
-        return _persist(0.0) if saved else 0.0
-    if saved > 0 and newest > 0:
-        # 封禁中但窗口还有稿件：绝不因 count 降到 limit 以下就放行。
-        # 名义截止已过而稿件还在（列表延迟/状态回写）时短顺延，下一轮再查，
-        # 既不会误放行，也不会永久卡死。
-        until = newest + max(1, int(hours)) * 3600
-        if until > saved:
-            saved = _persist(until)
-        if saved <= now:
-            saved = _persist(now + 60)
+
+    # v131.9：到点即放行，不再复核；仍在封禁期内的保持原截止
+    if saved > 0 and saved <= now:
+        return _persist(0.0)
     return saved
 
 
@@ -497,7 +499,8 @@ def check_quota(cfg: Dict[str, Any], account_key: Optional[str] = None) -> Dict[
         # 达到 n+1 会触发 B站 24h 投稿封禁：封禁期内即使额度降到 n 以下也不能投，
         # 必须等窗口清空（count 归 0）。数据抓不全时沿用旧封禁值，不新设不清除。
         ban_until = quota_ban_until(cfg, items, hours, merged["count"], limit,
-                                    trustworthy=not got["warnings"])
+                                    trustworthy=not got["warnings"],
+                                    account_key=account_key)
         result["quota_ban_until"] = ban_until
         now_ts = time.time()
         if ban_until > now_ts:
@@ -527,7 +530,8 @@ def check_quota(cfg: Dict[str, Any], account_key: Optional[str] = None) -> Dict[
         result["source"] = "creator"
         result["note"] = note
         # 接口挂了不能把已有的封禁「忘掉」：封禁期内一律拦下，连宽松模式也不放行
-        saved_ban = float(cfg.get("quota_ban_until") or 0.0)
+        from . import store as _store
+        saved_ban = _store.get_account_ban(account_key or cfg.get("active_account"), cfg)
         result["quota_ban_until"] = saved_ban
         if saved_ban > time.time():
             result["ok"] = False
@@ -574,14 +578,15 @@ def trigger_submit_ban(cfg: Dict[str, Any],
         pass
 
     newest = max(created) if created else 0.0
-    ban_until = (newest + hours * 3600) if newest > 0 else (now + hours * 3600)
+    ban_until = ((newest + hours * 3600) if newest > 0 else (now + hours * 3600)) + BAN_BUFFER_SECS
     if ban_until <= now:
         ban_until = now + 60.0
-    saved = float(cfg.get("quota_ban_until") or 0.0)
+    acct = account_key or cfg.get("active_account") or None
+    saved = _store.get_account_ban(acct, cfg)
     if saved > ban_until:
         ban_until = saved
     try:
-        _store.patch_config({"quota_ban_until": ban_until})
+        _store.set_account_ban(acct, ban_until)
     except Exception:  # noqa: BLE001
         pass
 

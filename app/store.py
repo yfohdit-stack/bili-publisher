@@ -39,6 +39,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "accounts": [],
     "active_account": "",
     "legacy_account_backfill": False,
+    "quota_bans": {},
+    "quota_paused": {},
     # 24 小时投稿数上限，超过即拦截
     "quota_limit": 50,
     "quota_hours": 24,
@@ -101,6 +103,41 @@ def _purge_legacy(cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {k: v for k, v in cfg.items() if k not in stale}
 
 
+def _migrate_legacy_ban(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """把顶层 quota_ban_until 收进「真正被封那个账号」的桶。
+
+    顶层值是历史上 `set_account_ban()` 顺手写的，归属信息在 `quota_paused` 里还留着
+    （同一时刻的 resume_at），所以优先按它精确匹配；匹配不到再退回当前激活账号。
+    只写进桶、顶层清零，之后 `get_account_ban()` 只认桶，绝不会串到别的账号上。
+    返回新对象表示有改动需要落盘。
+    """
+    try:
+        raw = float(cfg.get("quota_ban_until") or 0.0)
+    except (TypeError, ValueError):
+        raw = 0.0
+    if raw <= 0:
+        return cfg
+    out = dict(cfg)
+    bans = dict(out.get("quota_bans") or {}) if isinstance(out.get("quota_bans"), dict) else {}
+    key = ""
+    paused = out.get("quota_paused") if isinstance(out.get("quota_paused"), dict) else {}
+    for acc, info in paused.items():
+        try:
+            ra = float((info or {}).get("resume_at") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if abs(ra - raw) <= 120:      # 同一时刻写进去的，允许两秒级误差
+            key = str(acc)
+            break
+    if not key:
+        key = str(out.get("active_account") or "").strip() or "_default"
+    if raw > float(bans.get(key) or 0.0):
+        bans[key] = raw
+    out["quota_bans"] = bans
+    out["quota_ban_until"] = 0.0
+    return out
+
+
 def ensure_dirs() -> None:
     global _dirs_ready_for
     if _dirs_ready_for != DATA_DIR:
@@ -141,6 +178,7 @@ def load_config() -> Dict[str, Any]:
         if purged is not None:
             cfg = purged
         migrated = _migrate_accounts(cfg)
+        migrated = _migrate_legacy_ban(migrated)
         if migrated is not cfg or purged is not None:
             # 旧配置升级：清掉残留通道键 / 把单账号登记进 accounts，并落盘
             return save_config(migrated)
@@ -276,11 +314,68 @@ def active_account_id() -> str:
     return load_config().get("active_account") or ""
 
 
+def account_ban_key(account_id: Optional[str] = None,
+                    cfg: Optional[Dict[str, Any]] = None) -> str:
+    """多账号封禁/暂停桶的统一键：指定账号优先，否则回退当前激活账号，最后 _default。"""
+    c = cfg if cfg is not None else load_config()
+    key = str(account_id or c.get("active_account") or "").strip()
+    return key or "_default"
+
+
+def get_account_ban(account_id: Optional[str] = None,
+                    cfg: Optional[Dict[str, Any]] = None) -> float:
+    """读取指定账号的 24h 投稿封禁截止时刻（0.0 = 未封禁），不同账号互不串扰。"""
+    c = cfg if cfg is not None else load_config()
+    bans = c.get("quota_bans") if isinstance(c.get("quota_bans"), dict) else {}
+    key = account_ban_key(account_id, c)
+    if key in bans:
+        try:
+            return float(bans.get(key) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    # 兼容旧配置：单账号时代把封禁时刻写在顶层 quota_ban_until。
+    # 多账号时顶层值无法判断归属，绝不能套给任意账号 —— 否则一个号被封，另一个号
+    # 切过去同样会看到「封禁中」横幅（v131.3 修的就是这个串号）。
+    accts = [a for a in (c.get("accounts") or []) if a.get("id")]
+    active = str(c.get("active_account") or "").strip() or "_default"
+    if not bans and len(accts) <= 1 and key == active:
+        try:
+            return float(c.get("quota_ban_until") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0
+
+
+def set_account_ban(account_id: Optional[str], until: float) -> float:
+    """持久化指定账号的 24h 封禁时刻；只改该账号桶，不动其它账号。"""
+    cfg = load_config()
+    bans = dict(cfg.get("quota_bans")) if isinstance(cfg.get("quota_bans"), dict) else {}
+    key = account_ban_key(account_id, cfg)
+    val = float(until or 0.0)
+    if val > 0:
+        bans[key] = val
+    else:
+        bans.pop(key, None)
+    cfg["quota_bans"] = bans
+    # 顶层 quota_ban_until 只留给单账号旧配置；多账号一律只认 quota_bans 桶，
+    # 否则这里写一次顶层，切号后另一个号会被兼容分支误读成「封禁中」。
+    accts = [a for a in (cfg.get("accounts") or []) if a.get("id")]
+    active = str(cfg.get("active_account") or "").strip() or "_default"
+    if key == active and len(accts) <= 1:
+        cfg["quota_ban_until"] = val
+    else:
+        cfg["quota_ban_until"] = 0.0
+    save_config(cfg)
+    return val
+
+
 def account_cfg(account_id: Optional[str]) -> Dict[str, Any]:
-    """按账号 id 取一份配置副本（cookie 换成该账号）。id 为空/找不到时用当前生效账号。"""
+    """按账号 id 取一份配置副本（cookie 与封禁时刻均换成该账号）。id 为空/找不到时用当前生效账号。"""
     cfg = load_config()
     if not account_id:
-        return cfg
+        out = dict(cfg)
+        out["quota_ban_until"] = get_account_ban(None, cfg)
+        return out
     for a in cfg.get("accounts") or []:
         if a.get("id") == account_id:
             out = dict(cfg)
@@ -288,8 +383,11 @@ def account_cfg(account_id: Optional[str]) -> Dict[str, Any]:
             out["active_account"] = account_id
             out["account"] = {"mid": a.get("mid") or 0, "uname": a.get("uname") or "",
                               "face": a.get("face") or ""}
+            out["quota_ban_until"] = get_account_ban(account_id, cfg)
             return out
-    return cfg
+    out = dict(cfg)
+    out["quota_ban_until"] = get_account_ban(account_id, cfg)
+    return out
 
 
 def set_active_account(account_id: str) -> Dict[str, Any]:

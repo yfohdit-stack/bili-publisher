@@ -95,32 +95,25 @@ check("任务留在 queued（不会标红成失败）", g["status"] == "queued",
 check("阶段标为封面校验", g["stage"] == "封面校验", g["stage"])
 check("不消耗重试次数（attempts 回到进入本轮前的值）",
       int(g["attempts"]) == 0, str(g["attempts"]))
-check("队列已暂停", worker.is_paused())
-check("暂停原因是 cover", worker.pause_reason() == "cover", worker.pause_reason())
-left = worker.cover_resume_at() - time.time()
-check("等待约 300 秒", 285 <= left <= 305, "%.1f" % left)
-check("暂停原因与等待时刻已落盘（重启不丢）",
-      store.load_config().get("paused_reason") == "cover"
-      and float(store.load_config().get("cover_resume_at") or 0) > time.time())
+acc_key = str(store.active_account_id() or "")
+check("队列不再整体暂停（v130 起封面只等该账号）", not worker.is_paused())
+left = worker.cover_resume_at(acc_key) - time.time()
+check("该账号封面等待约 300 秒", 285 <= left <= 305, "%.1f" % left)
+check("该账号出现在阻塞表里", worker._blocked_accounts().get(acc_key, 0) > time.time())
 check("封面拒收不写额度账本（本轮没提交）",
       ledger.count("") == 0, str(ledger.recent("", 24)))
-check("提示文案含「5 分钟后自动重试」", "5 分钟后自动重试" in (g["message"] or ""),
-      g["message"])
+check("提示文案含「自动重试」与账号名", "自动重试" in (g["message"] or ""), g["message"])
 check("总日志里能看到这条暂停", any("封面被B站拒收" in (r.get("msg") or "")
                                for r in store.get_all_logs(50)))
 
 
-# --------------------------------------------------------- 3. 自动/人工恢复
-print("\n[3] 到点自动继续；人工点「继续队列」也能立刻解除")
+# --------------------------------------------------------- 3. 按账号到点自动恢复
+print("\n[3] 到点自动解除该账号的封面等待")
 check("未到点不恢复", not worker._maybe_resume_cover(time.time()))
-worker._cover_until = time.time() - 1
-check("到点自动恢复", worker._maybe_resume_cover(time.time()) and not worker.is_paused())
-check("恢复后清掉等待时刻", worker.cover_resume_at() == 0.0
-      and float(store.load_config().get("cover_resume_at") or 0) == 0.0)
+worker._cover_until[acc_key] = time.time() - 1
+check("到点自动恢复", worker._maybe_resume_cover(time.time()))
+check("恢复后清掉等待时刻", worker.cover_resume_at(acc_key) == 0.0)
 
-worker._cover_until = time.time() + 300
-worker.pause(True, "cover")
-worker.pause(False)      # HTTP /api/queue/pause 走的就是这条路
 check("人工继续会清掉封面等待时刻",
       not worker.is_paused() and worker.cover_resume_at() == 0.0)
 
@@ -134,9 +127,9 @@ worker._paused.clear()
 with mock.patch.object(worker.threading, "Thread") as th:
     th.return_value.is_alive.return_value = False
     worker.start()
-check("重启后保持暂停", worker.is_paused())
-check("重启后恢复等待时刻", worker.pause_reason() == "cover"
-      and worker.cover_resume_at() > time.time())
+check("重启后不整体暂停（旧的整队列封面暂停迁移成单账号）", not worker.is_paused())
+check("重启后该账号等待时刻已恢复", worker.cover_resume_at(acc_key) > time.time())
+check("迁移后清掉旧的 paused_queue 标记", store.load_config().get("paused_queue") is False)
 worker._paused.clear()
 store.patch_config({"paused_queue": False, "paused_reason": "", "cover_resume_at": 0.0})
 

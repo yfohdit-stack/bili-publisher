@@ -94,7 +94,7 @@ check("老库启动时自动补 cover_hits 列", migrated is True or str(migrate
 
 
 # --------------------------------------------------------- 2. 前两次：暂停 + 不吃 attempts
-print("\n[2] 第 1、2 次拒收：整条队列暂停 5 分钟，attempts 不动")
+print("\n[2] 第 1、2 次拒收：该账号暂停 5 分钟，attempts 不动")
 with mock.patch.object(worker, "fresh_quota", return_value=ok_q()), \
      mock.patch.object(worker.official, "publish",
                        side_effect=ValueError(COVER_ERR)):
@@ -104,10 +104,11 @@ with mock.patch.object(worker, "fresh_quota", return_value=ok_q()), \
         check(f"第 {i} 次后仍在队列", g["status"] == "queued", g["status"])
         check(f"第 {i} 次后 cover_hits={i}", int(g["cover_hits"]) == i, str(g["cover_hits"]))
         check(f"第 {i} 次后 attempts 未被消耗", int(g["attempts"]) == 0, str(g["attempts"]))
-        check(f"第 {i} 次后队列暂停且原因是 cover",
-              worker.is_paused() and worker.pause_reason() == "cover")
+        acc_key = str(store.active_account_id() or "")
+        check(f"第 {i} 次后该账号封面等待已生效（v130 起不再整队列暂停）",
+              not worker.is_paused() and worker.cover_resume_at(acc_key) > time.time())
         check(f"第 {i} 次文案标明进度", f"第 {i}/3 次" in (g["message"] or ""), g["message"])
-        worker._cover_until = time.time() - 1
+        worker._cover_until[acc_key] = time.time() - 1
         worker._maybe_resume_cover(time.time())
 
 
@@ -122,7 +123,9 @@ g = store.get_task(t["id"])
 check("任务判失败（不再无限重试）", g["status"] == "failed", g["status"])
 check("cover_hits 记到 3", int(g["cover_hits"]) == 3, str(g["cover_hits"]))
 check("队列没有被再次暂停", not worker.is_paused(), worker.pause_reason())
-check("没有残留的封面等待时刻", worker.cover_resume_at() == 0.0, str(worker.cover_resume_at()))
+check("没有残留的封面等待时刻",
+      worker.cover_resume_at(str(store.active_account_id() or "")) == 0.0,
+      str(worker._cover_until))
 check("文案给出出口：换封面后重新排队", "更换封面后点「重新排队」" in (g["message"] or ""),
       g["message"])
 check("finished_at 已写入", bool(g["finished_at"]), str(g.get("finished_at")))
@@ -135,7 +138,8 @@ check("失败推送里带账号", "【账号：" in PUSHED[-1]["text"], PUSHED[-
 # --------------------------------------------------------- 4. 队列不再被堵
 print("\n[4] 坏封面判死后，其它账号/稿件可以继续跑")
 other = new_task("其它稿件")
-check("失败任务不占阻塞表", bool(worker._blocked_accounts(time.time())) is False,
+check("失败任务不占阻塞表",
+      str(store.active_account_id() or "") not in worker._blocked_accounts(time.time()),
       str(worker._blocked_accounts(time.time())))
 check("排到下一个稿件时拿到了别的任务",
       (store.next_pending() or {}).get("id") in (None, other["id"]),

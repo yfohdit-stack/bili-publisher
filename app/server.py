@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from flask import g, send_file, Flask, Response, jsonify, request, send_from_directory
 
@@ -30,7 +30,7 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 UPLOAD_DIR = os.path.join(store.DATA_DIR, "uploads")
 COVER_DIR = os.path.join(store.DATA_DIR, "covers")
 
-APP_VERSION = "v129.1"
+APP_VERSION = "v132.0"
 
 app = Flask(__name__, static_folder=WEB_DIR, static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = None  # 视频文件大，不限制
@@ -455,6 +455,28 @@ class UploadRejected(ValueError):
     """上传没通过前置校验；str(e) 是可以直接给用户看的原因。"""
 
 
+# B站定时发布的硬上限：发布时间最多 15 天，超过 B站直接拒收。
+# 本地定时（schedule_mode=local）是程序自己候着到点再上传，不受这条限制。
+BILI_SCHEDULE_MAX_DAYS = 15
+
+
+def publish_at_error(ts: float, schedule_mode: str, now: Optional[float] = None) -> str:
+    """定时发布时间的校验结果，空串表示通过。
+
+    两条规则：必须晚于当前时间；B站定时还要落在 15 天内。
+    入队和「修改定时」两个入口共用，避免只在前端拦一半。
+    """
+    if ts is None:
+        return ""
+    now = time.time() if now is None else now
+    if ts <= now:
+        return "定时发布时间必须晚于当前时间，请重新选择"
+    if (schedule_mode or "bili") != "local" and ts > now + BILI_SCHEDULE_MAX_DAYS * 86400:
+        return (f"B站定时发布最多只能设 {BILI_SCHEDULE_MAX_DAYS} 天，请改早一点"
+                f"（或把定时方式改为「本地到点自动上传」）")
+    return ""
+
+
 def _limits(cfg: Dict[str, Any]) -> Tuple[int, int]:
     """返回 (单文件字节上限, 分P 数量上限)。设置里填了脏值就用默认值。"""
     try:
@@ -544,6 +566,35 @@ def _on_upload_rejected(e: UploadRejected):
     return jsonify({"ok": False, "error": str(e)}), 400
 
 
+def _queue_payload(cfg: Optional[Dict[str, Any]] = None,
+                   act_id: Optional[str] = None) -> Dict[str, Any]:
+    c = cfg if cfg is not None else store.load_config()
+    aid = act_id if act_id is not None else store.active_account_id()
+    info = worker.account_pause_info(aid, c)
+    win = worker.window_usage(aid)
+    return {
+        "paused": worker.is_paused(),
+        "current": worker.current_task_id(),
+        "rate_until": worker.rate_until(),
+        "rate_wait": worker.rate_wait(),
+        "pause_reason": worker.pause_reason(),
+        "quota_resume_at": info["quota_resume_at"],
+        "cover_resume_at": info["cover_resume_at"],
+        "quota_ban_until": info["ban_until"],
+        "account_pause_reason": info["reason"],
+        "account_pause_error": info["error"],
+        "account_rate_until": info["rate_until"],
+        # v132：10 分钟窗口节流不在封禁/额度里，前端要单独有一条横幅，
+        # 否则队列停在排队、横幅全空，看起来像卡死。
+        "account_window_until": win["until"],
+        "window_used": win["used"],
+        "window_limit": win["limit"],
+        "window_secs": win["secs"],
+        "blocked_accounts": worker.account_blocks_snapshot(c),
+        "auto_resume": c.get("auto_resume", True) is not False,
+    }
+
+
 def _public_task(t: Dict[str, Any]) -> Dict[str, Any]:
     files = []
     for i, f in enumerate(t.get("files") or []):
@@ -629,13 +680,7 @@ def bootstrap():
         "quota": worker.cached_quota(),
         "tasks": [_public_task(t) for t in store.list_tasks()],
         "templates": store.list_templates(),
-        "queue": {"paused": worker.is_paused(), "current": worker.current_task_id(),
-                  "rate_until": worker.rate_until(), "rate_wait": worker.rate_wait(),
-                  "pause_reason": worker.pause_reason(),
-                  "quota_resume_at": worker.quota_resume_at(),
-                  "cover_resume_at": worker.cover_resume_at(),
-                  "quota_ban_until": float(cfg.get("quota_ban_until") or 0.0),
-                  "auto_resume": cfg.get("auto_resume", True) is not False},
+        "queue": _queue_payload(cfg),
         "partitions": [{"tid": t, "name": n} for t, n in partitions.load(cfg)],
         "env": env,
         "version": APP_VERSION,
@@ -658,7 +703,9 @@ def set_config():
         if k in ("notify", "messages"):
             if isinstance(body[k], dict):
                 # 归一化后再落库：前端传什么都收敛成完整结构（越界值、非法类型都被夹住）
-                patch[k] = (notify.normalize(body[k]) if k == "notify"
+                # notify.normalize 读的是整份 config 的 notify 段，必须包一层；
+                # messages.normalize 直接吃 messages 段（两者签名不同，别搞混）
+                patch[k] = (notify.normalize({"notify": body[k]}) if k == "notify"
                             else messages.normalize(body[k]))
         else:
             patch[k] = body[k]
@@ -963,7 +1010,8 @@ def accounts_switch():
     warm_account_faces_async()
     store.add_global_log("切换投稿账号：" + (acc.get("uname") or aid))
     return jsonify({"ok": True, "account": acc, "accounts": store.list_accounts(),
-                    "active": store.active_account_id(), "quota": worker.refresh_quota()})
+                    "active": store.active_account_id(), "quota": worker.refresh_quota(),
+                    "queue": _queue_payload()})
 
 
 @app.post("/api/accounts/remove")
@@ -1080,8 +1128,9 @@ def publish():
             publish_at_ts = float(meta["publish_at"])
         except (TypeError, ValueError):
             raise UploadRejected("定时发布时间不是合法的秒级时间戳")
-        if publish_at_ts <= time.time():
-            raise UploadRejected("定时发布时间必须晚于当前时间，请重新选择")
+        _err = publish_at_error(publish_at_ts, meta.get("schedule_mode") or "bili")
+        if _err:
+            raise UploadRejected(_err)
 
     created: List[Dict[str, Any]] = []
 
@@ -1201,29 +1250,25 @@ def publish():
 def tasks():
     q = worker.cached_quota()
     ru, rw = worker.rate_until(), worker.rate_wait()
-    pr = worker.pause_reason()
-    ra = worker.quota_resume_at()
+    act_id = store.active_account_id()
     cfg = store.load_config()
-    ban = float(cfg.get("quota_ban_until") or 0.0)
-    ar = cfg.get("auto_resume", True) is not False
-    fp = "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % (store.tasks_fingerprint(),
+    qp = _queue_payload(cfg, act_id)
+    pr = qp["pause_reason"]
+    ra = qp["quota_resume_at"]
+    ban = qp["quota_ban_until"]
+    ar = qp["auto_resume"]
+    fp = "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % (store.tasks_fingerprint(),
                           "P" if worker.is_paused() else "-",
                           worker.current_task_id(), q.get("checked_at", ""),
                           int(ru), int(rw), pr, int(ra), int(ban), "A" if ar else "-",
-                          # 额度数字也算指纹：只有账本变了（新占位 / 新确认）而任务状态没变时，
-                          # 也要重建响应，否则界面上的「已投 N/上限」会停在旧数字
-                          q.get("count", ""), q.get("pending", ""))
+                          q.get("count", ""), q.get("pending", ""),
+                          qp["account_pause_reason"], ",".join(f"{k}:{v.get('reason','')}:{int(v.get('ban_until') or 0)}" for k, v in sorted(qp["blocked_accounts"].items())))
     return _cached_json("tasks", fp, lambda: {
         "tasks": [_public_task(t) for t in store.list_tasks()],
-        "queue": {"paused": worker.is_paused(), "current": worker.current_task_id(),
-                  "rate_until": ru, "rate_wait": rw,
-                  "pause_reason": pr, "quota_resume_at": ra,
-                  "cover_resume_at": worker.cover_resume_at(),
-                  "quota_ban_until": ban, "auto_resume": ar},
+        "queue": qp,
         "counts": store.count_status(),
         "quota": q,
     })
-
 
 @app.post("/api/tasks/<task_id>/action")
 def task_action(task_id: str):
@@ -1296,8 +1341,12 @@ def task_action(task_id: str):
                     pa = float(body["publish_at"])
                 except (TypeError, ValueError):
                     return jsonify({"ok": False, "error": "定时发布时间不是合法的秒级时间戳"}), 400
-                if pa <= time.time():
-                    return jsonify({"ok": False, "error": "定时发布时间必须晚于当前时间，请重新选择"}), 400
+                _cur_mode = (store.get_task(task_id) or {}).get("schedule_mode") or "bili"
+                _err = publish_at_error(pa, body.get("schedule_mode") or _cur_mode)
+                if _err:
+                    return jsonify({"ok": False, "error": _err}), 400
+                if body.get("schedule_mode") in ("local", "bili"):
+                    fields["schedule_mode"] = body["schedule_mode"]
                 fields["publish_at"] = pa
             else:
                 fields["publish_at"] = None

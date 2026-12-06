@@ -20,6 +20,9 @@ from .channels import official
 # B站定时实际只要求至少提前 5 分钟（旧版误以为要提前 4 小时），这里留一倍
 # 余量取 10 分钟：10 分钟以上交给B站定时；不足 10 分钟的由本地候到点再即时投放。
 SCHEDULE_MIN_AHEAD = 10 * 60
+# B站定时发布的硬上限：最多 15 天。入队时 server 已经拦过一遍，这里是兜底
+# （比如任务在队列里放了很久、或配置文件被手改）。
+SCHEDULE_MAX_DAYS = 15
 POLL_INTERVAL = 2.0
 
 # 上传节流：最近 10 个视频里，第 10 个若仍在 10 分钟内则等它滑出窗口再放行
@@ -88,10 +91,9 @@ _paused = threading.Event()
 # 暂停原因：manual=人工点暂停（绝不自动恢复）；quota=24h 额度满自动暂停
 # （额度窗口滑出后自动继续）；rate=连续限流，需人工核对。
 _pause_reason = "manual"
-_quota_resume_at = 0.0          # 额度最早腾出空位的时刻；0 表示改用兜底轮询
-_quota_last_check = 0.0         # 上次复查额度的时刻，控制接口调用频率
-_cover_until = 0.0              # 封面拒收后的自动重试时刻（reason=cover 时有效）
-_cover_acct = ""                # 触发封面暂停的账号显示名，恢复推送里用
+# 按账号隔离的自动等待状态（与全局手动暂停 _paused 独立，账号一封禁/满额/封面冷却不影响账号二）
+_quota_paused: Dict[str, Dict[str, Any]] = {}   # {acct_key: {"resume_at": float, "last_check": float, "error": str}}
+_cover_until: Dict[str, float] = {}             # {acct_key: float} 封面拒收后的自动重试时刻
 _wake = threading.Event()       # 事件驱动：新建/取消/切换状态时唤醒，替代固定 2 秒空查
 _cancel_requested: set[str] = set()
 _current: Dict[str, Any] = {"task_id": "", "started_at": 0.0}
@@ -102,41 +104,81 @@ _last_stage: Dict[str, Any] = {"task_id": "", "at": 0.0, "progress": -1.0, "labe
 
 # ------------------------------------------------------------------ 控制
 
+def _save_quota_paused() -> None:
+    try:
+        clean = {
+            k: {"resume_at": float(v.get("resume_at") or 0.0),
+                "error": str(v.get("error") or "")}
+            for k, v in _quota_paused.items()
+        }
+        cfg = store.load_config()
+        cfg["quota_paused"] = clean
+        store.save_config(cfg)
+    except Exception:   # noqa: BLE001
+        pass
+
+
 def start() -> None:
-    global _thread, _pause_reason, _quota_resume_at, _quota_last_check, _cover_until
+    global _thread, _pause_reason
     with _state_lock:
         if _thread and _thread.is_alive():
             return
-        # 暂停态必须跨重启保留，否则升级/重启会在用户不知情时自动开投。
-        # 同时恢复「暂停原因」：只有额度满的自动暂停才允许到点自动继续，
-        # 人工暂停在重启后依然保持暂停，绝不擅自开投。
         cfg = store.load_config()
         auto_resume = cfg.get("auto_resume", True) is not False
+        _quota_paused.clear()
+        _cover_until.clear()
+        raw_qp = cfg.get("quota_paused") if isinstance(cfg.get("quota_paused"), dict) else {}
+        for k, v in raw_qp.items():
+            if isinstance(v, dict):
+                _quota_paused[str(k)] = {
+                    "resume_at": float(v.get("resume_at") or 0.0),
+                    "last_check": 0.0,
+                    "error": str(v.get("error") or ""),
+                }
         if cfg.get("paused_queue"):
-            _paused.set()
             _pause_reason = str(cfg.get("paused_reason") or "manual")
-            # boot = 部署/升级时写入的「保护性暂停」，不是用户主动点的。
-            # 设置里开启「自动恢复队列」就直接解除，省掉人工点「继续队列」；
-            # 解除后 worker 投稿前会现查额度，封禁/额度满会立刻转入 quota 等待，不会误投。
-            # 用户主动点的 manual 暂停永远保留，绝不擅自开投。
-            if _pause_reason == "boot" and auto_resume:
+            if _pause_reason == "quota":
+                # v131.3：桶里已经明确记了是哪个账号暂停，就别再拿「当前激活账号」顶包。
+                # 老配置的 paused_queue 是全局标记，切过号之后 active 很可能已经不是被封那个号，
+                # 按 active 恢复会把别人的封禁算到当前号头上（切过去就看到「封禁中」横幅）。
+                if not _quota_paused:
+                    acc = str(cfg.get("paused_account") or cfg.get("active_account") or _ACCT_DEFAULT)
+                    _quota_paused[acc] = {
+                        "resume_at": float(cfg.get("quota_resume_at") or 0.0),
+                        "last_check": 0.0,
+                        "error": "",
+                    }
+                _paused.clear()
+                _pause_reason = ""
+                try:
+                    _save_quota_paused()
+                    store.patch_config({"paused_queue": False, "paused_reason": "", "quota_resume_at": 0.0})
+                except Exception:   # noqa: BLE001
+                    pass
+            elif _pause_reason == "cover":
+                acc = str(cfg.get("paused_account") or cfg.get("active_account") or _ACCT_DEFAULT)
+                cu = float(cfg.get("cover_resume_at") or 0.0)
+                if cu > time.time() and not _cover_until:
+                    _cover_until[acc] = cu
+                _paused.clear()
+                _pause_reason = ""
+                try:
+                    store.patch_config({"paused_queue": False, "paused_reason": "", "cover_resume_at": 0.0})
+                except Exception:   # noqa: BLE001
+                    pass
+            elif _pause_reason == "boot" and auto_resume:
                 _paused.clear()
                 _pause_reason = ""
                 try:
                     store.patch_config({"paused_queue": False, "paused_reason": "",
                                         "quota_resume_at": 0.0})
-                except Exception:   # noqa: BLE001  内存态已生效，写盘失败不阻断启动
+                except Exception:   # noqa: BLE001
                     pass
+            else:
+                _paused.set()
         else:
             _paused.clear()
             _pause_reason = ""
-        # 重启后沿用上次算出的腾位时刻，避免刚启动就多打一次额度接口
-        _quota_resume_at = (float(cfg.get("quota_resume_at") or 0.0)
-                            if _pause_reason == "quota" else 0.0)
-        # 封面拒收等待也要跨重启：否则升级/重启会立刻拿同一张封面再撞一次
-        _cover_until = (float(cfg.get("cover_resume_at") or 0.0)
-                        if _pause_reason == "cover" else 0.0)
-        _quota_last_check = 0.0
         recover_interrupted()
         # 收拾孤儿占位：任务已被删除/清空，账本里对应的 inflight 行要一起撤掉，
         # 否则它们会白占 24h 额度、把队列卡在上限里。
@@ -214,15 +256,8 @@ def _mark_interrupted(reason: str) -> int:
 
 
 def pause(flag: bool = True, reason: Optional[str] = None) -> bool:
-    """暂停/恢复队列。
-
-    reason 只在不改变暂停状态时也可能需要落盘（比如额度满时队列本就暂停），
-    所以写配置的判断不能只看 changed。manual=用户主动暂停（绝不自动恢复），
-    boot=部署/重启的保护性暂停（受设置 auto_resume 控制，开启时自动解除），
-    quota=24h 额度满/封禁自动暂停（额度归零后自动继续），rate=连续限流待人工核对，
-    cover=封面被B站拒收后限时等待（到点自动继续重试）。
-    """
-    global _pause_reason, _quota_resume_at, _quota_last_check, _cover_until
+    """全局暂停/恢复队列（人工暂停为全局开关；额度/封禁/封面等待按账号独立阻塞）。"""
+    global _pause_reason
     changed = _paused.is_set() != bool(flag)
     old_reason = _pause_reason
     if flag:
@@ -231,24 +266,11 @@ def pause(flag: bool = True, reason: Optional[str] = None) -> bool:
     else:
         _paused.clear()
         _pause_reason = ""
-        _quota_resume_at = 0.0
-        _quota_last_check = 0.0
-    if _pause_reason != "quota":
-        # 非额度等待态不该残留腾位时刻（人工暂停/限流暂停/恢复）
-        _quota_resume_at = 0.0
-    if _pause_reason != "cover":
-        # 封面等待时刻同理：换了暂停原因就不能再按旧的封面计时开投
-        _cover_until = 0.0
-    # 原因变了也要落盘：额度等待中再点「暂停队列」，暂停状态没变但意图已从
-    # 「等额度自动续投」变成「人工停工」，不写盘的话重启会按残留的 quota 擅自开投。
     if changed or reason is not None or old_reason != _pause_reason:
-        # 手工暂停和 worker 自动暂停都走这里，避免只持久化 HTTP 按钮那一条路径。
         try:
             store.patch_config({"paused_queue": bool(flag),
-                                "paused_reason": _pause_reason,
-                                "quota_resume_at": float(_quota_resume_at),
-                                "cover_resume_at": float(_cover_until)})
-        except Exception as e:  # 状态在内存里仍已生效，不能因为写配置失败继续投稿
+                                "paused_reason": _pause_reason})
+        except Exception as e:
             try:
                 store.add_global_log(f"队列暂停状态保存失败：{type(e).__name__}: {e}", "warn")
             except Exception:
@@ -256,57 +278,78 @@ def pause(flag: bool = True, reason: Optional[str] = None) -> bool:
     return _paused.is_set()
 
 
-def pause_for_quota(q: Dict[str, Any]) -> None:
-    """额度满/24h 封禁：自动暂停，并记住解封（额度归零）时刻，到点自动继续。"""
-    global _quota_resume_at, _quota_last_check
+def pause_for_quota(q: Dict[str, Any], account_id: Optional[str] = None) -> None:
+    """额度满/24h 封禁：仅暂停该账号的投稿，不影响其它账号继续运行。"""
     now = time.time()
+    acc = str(account_id or store.active_account_id() or _ACCT_DEFAULT)
     nxt = float(q.get("next_release_at") or 0.0)
-    _quota_resume_at = nxt if nxt > now else 0.0
-    _quota_last_check = now       # 刚查过额度，别立刻再打一次接口
-    pause(True, "quota")
-    # v103：额度满 / 24h 封禁是「无需人工值守」里最容易卡住的一环，主动推一条。
+    resume_at = nxt if nxt > now else 0.0
     reason = str(q.get("error") or "近 24h 投稿额度已满")
-    when = (f"预计 {time.strftime('%m-%d %H:%M', time.localtime(_quota_resume_at))} 复查额度"
-            if _quota_resume_at else "将按兜底间隔继续复查额度")
-    who = _acct_display()
-    _notify("quota", "队列已暂停：24h 投稿额度已满 / 封禁",
-            f"【账号：{who}】{reason}。稿件继续排队不会被丢弃，{when}，腾出空位后自动续投。",
+    _quota_paused[acc] = {"resume_at": resume_at, "last_check": now, "error": reason}
+    _save_quota_paused()
+    when = (f"预计 {time.strftime('%m-%d %H:%M', time.localtime(resume_at))} 复查额度"
+            if resume_at else "将按兜底间隔继续复查额度")
+    who = _acct_label("" if acc == _ACCT_DEFAULT else acc)
+    _notify("quota", f"账号「{who}」暂停：24h 投稿额度已满 / 封禁",
+            f"【账号：{who}】{reason}。该账号稿件继续排队不会被丢弃，{when}，腾出空位后自动续投（不影响其它账号）。",
             "warn")
 
 
-# 额度没算出腾位时刻时的兜底复查间隔；算出时刻之前完全不请求接口。
 QUOTA_RECHECK_SECS = 60.0
 
 
 def _maybe_resume_quota(now: float) -> bool:
-    """额度满自动暂停期间：到点复查一次额度，腾出空位就自动继续队列。
+    """按账号检查额度暂停：有明确到期时刻的，到点直接恢复，恢复前不再预查额度。
 
-    只对 reason=quota 生效；人工暂停与限流暂停一律不碰，避免用户不知情时开投。
-    到预计时刻之前不请求接口（额度窗口常按小时计，不能每 2 秒空转打 B站）。
+    v131.9：过去到点还要 force 刷新一次，只有 `ok 且 not incomplete` 才放行。
+    封禁到期那一刻 B站列表常常只回部分数据（incomplete），账号就被一直挂着，
+    再叠加 quota_ban_until 的复算就成了「又锁一天」。现在有到期时刻的一律到点放行，
+    真投时取任务本来就会 fresh_quota 把关，还封着会被 137022 重新写回。
+    没有到期时刻（额度统计异常）的仍按 60 秒兜底复查，不盲放。
     """
-    global _quota_resume_at, _quota_last_check
-    if not _paused.is_set() or _pause_reason != "quota":
+    if not _quota_paused:
         return False
-    if _quota_resume_at > now:
-        return False
-    if now - _quota_last_check < QUOTA_RECHECK_SECS:
-        return False
-    _quota_last_check = now
-    try:
-        q = cached_quota(force=True)
-    except Exception:
-        return False
-    if q.get("logged_in") and q.get("ok") and not q.get("incomplete"):
-        pause(False)
-        store.add_global_log("24h 投稿额度已腾出空位，队列自动继续投稿", "ok")
-        # v103：封禁解除 / 额度归零后自动开投，主动推一条，不用再盯浏览器。
-        _notify("resume", "额度已恢复，队列自动继续投稿",
-                f"【账号：{_acct_display()}】24h 投稿额度已腾出空位（封禁解除或额度归零），"
-                "队列已自动恢复，无需人工点「继续队列」。", "success")
-        return True
-    nxt = float(q.get("next_release_at") or 0.0)
-    _quota_resume_at = nxt if nxt > now else 0.0
-    return False
+    resumed_any = False
+    changed = False
+    for acc, info in list(_quota_paused.items()):
+        resume_at = float(info.get("resume_at") or 0.0)
+        acct_arg = None if acc == _ACCT_DEFAULT else acc
+        who = _acct_label("" if acc == _ACCT_DEFAULT else acc)
+
+        if resume_at <= 0:
+            last_check = float(info.get("last_check") or 0.0)
+            if now - last_check < QUOTA_RECHECK_SECS:
+                continue
+            info["last_check"] = now
+            changed = True
+            try:
+                q = cached_quota(force=True, account_id=acct_arg)
+            except Exception:
+                continue
+            if q.get("logged_in") and q.get("ok") and not q.get("incomplete"):
+                _quota_paused.pop(acc, None)
+                resumed_any = True
+                store.add_global_log(f"账号「{who}」24h 投稿额度已恢复，自动继续投稿", "ok")
+                _notify("resume", "额度已恢复，账号自动继续投稿",
+                        f"【账号：{who}】24h 投稿额度已腾出空位，该账号已自动恢复投稿。",
+                        "success")
+            else:
+                nxt = float(q.get("next_release_at") or 0.0)
+                info["resume_at"] = nxt if nxt > now else 0.0
+            continue
+
+        if resume_at > now:
+            continue
+        _quota_paused.pop(acc, None)
+        resumed_any = changed = True
+        store.add_global_log(f"账号「{who}」暂停到期，已自动继续投稿", "ok")
+        _notify("resume", "账号暂停到期，自动继续投稿",
+                f"【账号：{who}】24h 封禁/额度暂停已到期，该账号已自动恢复投稿"
+                f"（若 B站仍在拦截，投稿时会重新判定）。",
+                "success")
+    if changed:
+        _save_quota_paused()
+    return resumed_any
 
 
 def is_paused() -> bool:
@@ -314,33 +357,34 @@ def is_paused() -> bool:
 
 
 def pause_reason() -> str:
-    """当前暂停原因：""（未暂停）/ manual / quota / rate，供界面区分展示。"""
+    """当前全局暂停原因：""（未暂停）/ manual / boot / rate。"""
     return _pause_reason if _paused.is_set() else ""
 
 
-def quota_resume_at() -> float:
-    """额度满自动暂停时，预计腾出空位的时刻（0 = 未知，按兜底间隔复查）。"""
-    return _quota_resume_at if _pause_reason == "quota" else 0.0
+def quota_resume_at(account_id: Optional[str] = None) -> float:
+    """指定账号额度满/封禁自动暂停时的预计恢复时刻（0 = 未暂停或按兜底轮询）。"""
+    acc = str(account_id or store.active_account_id() or _ACCT_DEFAULT)
+    info = _quota_paused.get(acc)
+    if not info:
+        return 0.0
+    return float(info.get("resume_at") or 0.0)
 
 
 def _maybe_resume_cover(now: float) -> bool:
-    """封面拒收等待到点：自动解除暂停，队列继续重试该稿件。
-
-    只对 reason=cover 生效；人工暂停（manual）与连续限流（rate）一律不碰。
-    """
-    global _cover_until, _cover_acct
-    if not _paused.is_set() or _pause_reason != "cover":
+    """按账号检查封面拒收冷却：到点自动解除该账号等待。"""
+    if not _cover_until:
         return False
-    if _cover_until > now:
-        return False
-    _cover_until = 0.0
-    pause(False)
-    store.add_global_log("封面拒收等待结束，队列自动继续重试", "ok")
-    _notify("resume", "封面等待结束，队列自动继续投稿",
-            f"【账号：{_cover_acct or _acct_display()}】封面被B站拒收后已等待 "
-            f"{COVER_INVALID_WAIT // 60} 分钟，队列已自动恢复，原先失败的稿件会重新尝试投稿，"
-            "无需人工点「继续队列」。", "success")
-    return True
+    resumed_any = False
+    for acc, until in list(_cover_until.items()):
+        if until <= now:
+            _cover_until.pop(acc, None)
+            resumed_any = True
+            who = _acct_label("" if acc == _ACCT_DEFAULT else acc)
+            store.add_global_log(f"账号「{who}」封面拒收等待结束，自动继续重试", "ok")
+            _notify("resume", "封面等待结束，账号自动继续投稿",
+                    f"【账号：{who}】封面被B站拒收后已等待 "
+                    f"{COVER_INVALID_WAIT // 60} 分钟，该账号已自动恢复投稿。", "success")
+    return resumed_any
 
 
 def current_task_id() -> str:
@@ -406,8 +450,9 @@ def _quota_with_ledger(data: Dict[str, Any],
     # 缓存合并后也必须过封禁判定：达到 n+1 就落盘封禁，封禁期内 ok 恒 False，
     # 绝不能被 count<limit 覆盖回去，否则会踩 B站 24h 封禁。
     try:
-        ban = quota.quota_ban_until(store.load_config(), out.get("items") or [],
-                                    hours, count, limit)
+        ban = quota.quota_ban_until(store.account_cfg(account_id) if account_id else store.load_config(),
+                                    out.get("items") or [], hours, count, limit,
+                                    account_key=account_id)
     except Exception:   # noqa: BLE001  读配置失败就沿用缓存里的封禁值
         ban = float(out.get("quota_ban_until") or 0.0)
     out["quota_ban_until"] = ban
@@ -620,12 +665,28 @@ def _blocked_accounts(now: Optional[float] = None) -> Dict[str, float]:
             out[acc] = max(out.get(acc, 0.0), until)
         else:
             _account_wait.pop(acc, None)
+    for acc, until in list(_cover_until.items()):
+        if until > now:
+            out[acc] = max(out.get(acc, 0.0), until)
+        else:
+            _cover_until.pop(acc, None)
+    for acc, info in list(_quota_paused.items()):
+        ra = float(info.get("resume_at") or 0.0)
+        until = max(ra, float(info.get("last_check") or 0.0) + QUOTA_RECHECK_SECS, now + 1.0)
+        out[acc] = max(out.get(acc, 0.0), until)
     by = _load_history()
     for acc, times in by.items():
         h = sorted(t for t in times if t > now - WINDOW_SECS)
         w = _wait_from(h, 1, now)
         if w > 0:
             out[acc] = max(out.get(acc, 0.0), now + w)
+    # 历史未绑定账号的老任务 account_id 为空串：当前激活账号被阻塞时一并跳过，避免绕过封禁检查
+    try:
+        act = str(store.active_account_id() or "").strip()
+    except Exception:
+        act = ""
+    if act and act in out:
+        out[""] = max(out.get("", 0.0), out[act])
     return out
 
 
@@ -748,10 +809,117 @@ def _cover_invalid(text: str) -> bool:
     return False
 
 
-def cover_resume_at() -> float:
-    """封面拒收等待时的自动重试时刻（0 = 不在该等待态）。"""
-    return _cover_until if _pause_reason == "cover" else 0.0
+def cover_resume_at(account_id: Optional[str] = None) -> float:
+    """指定账号封面拒收等待时的自动重试时刻（0 = 不在该等待态）。"""
+    acc = str(account_id or store.active_account_id() or _ACCT_DEFAULT)
+    until = float(_cover_until.get(acc) or 0.0)
+    return until if until > time.time() else 0.0
 
+
+
+def account_pause_info(account_id: Optional[str] = None,
+                       cfg: Optional[Dict[str, Any]] = None,
+                       history: Optional[Dict[str, List[float]]] = None) -> Dict[str, Any]:
+    """返回指定账号的独立自动暂停/封禁/冷却/节流状态（与全局手动暂停分离）。"""
+    now = time.time()
+    c = cfg if cfg is not None else store.load_config()
+    raw_id = str(account_id or c.get("active_account") or "").strip()
+    acc = raw_id or _ACCT_DEFAULT
+    ban = store.get_account_ban(raw_id or None, c)
+    if ban <= now:
+        ban = 0.0
+    qp = _quota_paused.get(acc) or {}
+    q_ra = float(qp.get("resume_at") or 0.0)
+    if q_ra <= now and not qp:
+        q_ra = 0.0
+    cu = float(_cover_until.get(acc) or 0.0)
+    if cu <= now:
+        cu = 0.0
+    ru = float(_rate_until.get(acc) or 0.0)
+    if ru <= now:
+        ru = 0.0
+    # v132：10 分钟窗口节流也要报出来。它既不是封禁也不是额度满，但
+    # _blocked_accounts 会据此跳过该账号，队列就停在「排队中」而横幅全消失——
+    # 用户看不到任何原因，只能以为卡死。
+    win = 0.0
+    win_used = 0
+    try:
+        hist = history if history is not None else _load_history()
+        h = sorted(t for t in (hist.get(acc) or []) if t > now - WINDOW_SECS)
+        win_used = len(h)
+        w = _wait_from(h, 1, now)
+        if w > 0:
+            win = now + w
+        aw = float(_account_wait.get(acc) or 0.0)
+        if aw > now:
+            win = max(win, aw)
+    except Exception:
+        win = 0.0
+        win_used = 0
+
+    reason = ""
+    err = ""
+    if cu > now:
+        reason = "cover"
+    elif qp or ban > now:
+        reason = "quota"
+        err = str(qp.get("error") or "")
+        if not q_ra and ban > now:
+            q_ra = ban
+    elif win > now:
+        reason = "window"
+    return {
+        "reason": reason,
+        "error": err,
+        "quota_resume_at": q_ra,
+        "cover_resume_at": cu,
+        "ban_until": ban,
+        "rate_until": ru,
+        "window_until": win,
+        "window_used": win_used,
+        "window_limit": WINDOW_MAX,
+        "window_secs": WINDOW_SECS,
+    }
+
+
+def window_usage(account_id: Optional[str] = None) -> Dict[str, Any]:
+    """当前账号 10 分钟窗口占用（供前端横幅直接取用，v132）。"""
+    now = time.time()
+    try:
+        act = str(account_id or store.active_account_id() or "").strip()
+    except Exception:
+        act = ""
+    h = _history(now, act)
+    w = _wait_from(h, 1, now)
+    return {
+        "used": len(h),
+        "limit": WINDOW_MAX,
+        "secs": WINDOW_SECS,
+        "until": (now + w) if w > 0 else 0.0,
+    }
+
+
+def account_blocks_snapshot(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """汇总当前所有处于自动等待/封禁/限流冷却/节流的账号，供前端列表标注。"""
+    now = time.time()
+    c = cfg if cfg is not None else store.load_config()
+    keys = set(_quota_paused.keys()) | set(_cover_until.keys()) | set(_rate_until.keys())
+    keys |= set(_account_wait.keys())
+    bans = c.get("quota_bans") if isinstance(c.get("quota_bans"), dict) else {}
+    keys |= {str(k) for k, v in bans.items() if float(v or 0.0) > now}
+    for a in (c.get("accounts") or []):
+        if a.get("id"):
+            keys.add(str(a["id"]))
+    if c.get("active_account"):
+        keys.add(str(c["active_account"]))
+    hist = _load_history()
+    out: Dict[str, Dict[str, Any]] = {}
+    for k in keys:
+        info = account_pause_info(None if k == _ACCT_DEFAULT else k, c, hist)
+        if (info["reason"] or info["ban_until"] > now or info["rate_until"] > now
+                or info["window_until"] > now):
+            out[k] = info
+    return out
 
 def _cover_invalid_backoff(tid: str, task: Dict[str, Any], err: str) -> None:
     """封面被B站拒收：整条队列暂停 COVER_INVALID_WAIT 秒，到点自动继续重试。
@@ -764,7 +932,6 @@ def _cover_invalid_backoff(tid: str, task: Dict[str, Any], err: str) -> None:
       队列立刻继续投其它稿件。没有这个上限，一张真坏掉的封面会无限循环
       「投→拒→全队列停 5 分钟」，把其它账号的稿全堵死、Webhook 每轮刷两条。
     """
-    global _cover_until, _cover_acct
     now = time.time()
     title = (task.get("title") or "未命名稿件").strip()[:40]
     hits = int(task.get("cover_hits") or 0) + 1
@@ -783,12 +950,12 @@ def _cover_invalid_backoff(tid: str, task: Dict[str, Any], err: str) -> None:
         _clear_cancel(tid)
         return
 
-    _cover_until = now + COVER_INVALID_WAIT
-    _cover_acct = _acct_display(task)
-    pause(True, "cover")
+    acc = _acct(task)
+    _cover_until[acc] = now + COVER_INVALID_WAIT
+    label = _acct_label(acc)
     msg = (f"封面被B站拒收（第 {hits}/{COVER_INVALID_MAX} 次），"
-           f"队列暂停 {COVER_INVALID_WAIT // 60} 分钟后自动重试；"
-           f"累计 {COVER_INVALID_MAX} 次仍被拒会判定失败并继续投其它稿件")
+           f"账号「{label}」暂停 {COVER_INVALID_WAIT // 60} 分钟后自动重试（不影响其它账号）；"
+           f"累计 {COVER_INVALID_MAX} 次仍被拒会判定失败")
     store.update_task(tid, status="queued", attempts=int(task.get("attempts") or 0),
                       cover_hits=hits, error=err, speed=0, stage="封面校验", message=msg)
     _log(tid, f"{msg}：{err[:200]}", "warn")
@@ -834,14 +1001,12 @@ def _loop() -> None:
     last_tick = 0.0
     while not _stop.is_set():
         try:
+            now_ts = time.time()
+            # 按账号隔离的封面等待 / 额度等待：无论全局是否暂停都按各自账号独立复查恢复
+            _maybe_resume_cover(now_ts)
+            _maybe_resume_quota(now_ts)
             if _paused.is_set():
-                # 封面拒收等待：到点自动继续（与额度等待互不影响）
-                if _maybe_resume_cover(time.time()):
-                    continue
-                # 额度满自动暂停：到点复查额度，腾出空位自动继续（人工暂停不受影响）
-                if _maybe_resume_quota(time.time()):
-                    continue
-                # 暂停期间只等唤醒（恢复/新任务），封顶 2 秒后重新确认暂停态
+                # 全局人工/保护暂停期间只等唤醒（恢复/新任务），封顶 2 秒后重新确认暂停态
                 _wake.clear()
                 _wake.wait(POLL_INTERVAL)
                 continue
@@ -949,7 +1114,7 @@ def _schedule_action(task: Dict[str, Any]) -> str:
     if (task.get("schedule_mode") or "bili") == "local":
         # 本地定时：到点就走，没到点无论多远都等，不受 B站 15 天约束
         return "wait" if delta > 0 else "go"
-    if delta > 15 * 86400:
+    if delta > SCHEDULE_MAX_DAYS * 86400:
         return "fail"
     if delta > SCHEDULE_MIN_AHEAD:
         return "go"      # 提前量够，带 dtime 交给B站定时队列
@@ -1429,7 +1594,7 @@ def _handle(task: Dict[str, Any]) -> float:
             # 按封禁时刻转入自动等待（接口恢复后自动复查），不必人工点继续；
             # 否则数据不可信，保持人工暂停语义等人核对。
             if float(q.get("quota_ban_until") or 0) > time.time():
-                pause_for_quota(q)
+                pause_for_quota(q, account_id=task.get("account_id"))
                 store.add_global_log("额度统计不完整，但已知处于 24h 封禁期，队列按解封时刻自动等待", "warn")
             else:
                 pause(True, "manual")
@@ -1442,7 +1607,7 @@ def _handle(task: Dict[str, Any]) -> float:
         if not q.get("ok"):
             # 额度满是「时间问题」：暂停并记住预计腾出空位的时刻，到点自动继续，
             # 不需要人守着点「继续队列」。任务一律留 queued，绝不重投、绝不标红。
-            pause_for_quota(q)
+            pause_for_quota(q, account_id=task.get("account_id"))
             # 两个口径都摆出来：「已确认」是B站能统计到的，「未确认」是本机刚投出去、
             # 列表还没显示的。加起来（去重后）才是真正用掉的额度。
             src = ""
@@ -1618,7 +1783,7 @@ def _handle(task: Dict[str, Any]) -> float:
                               error=err, speed=0, stage="封禁等待", message=msg)
             _log(tid, f"{msg}：{err[:160]}", "warn")
             store.add_global_log(f"投稿触发 137022 封禁：{msg}", "warn")
-            pause_for_quota(q)
+            pause_for_quota(q, account_id=task.get("account_id"))
             _summary(task, msg, "warn", push=False)
             _clear_cancel(tid)
             return 0.0

@@ -197,7 +197,10 @@ g, _ = run_handle(full)
 check("额度满：不再标 blocked 死稿", g["status"] != "blocked", g["status"])
 check("额度满：任务留在 queued", g["status"] == "queued", g["status"])
 check("额度满：阶段标额度已满", g["stage"] == "额度已满", g["stage"])
-check("额度满：队列自动暂停", worker.is_paused())
+check("额度满：该账号进入额度等待（v130 起不再整队列暂停）",
+      not worker.is_paused()
+      and (worker.quota_resume_at(str(store.active_account_id() or "")) > 0
+           or str(store.active_account_id() or "") in worker._blocked_accounts()))
 check("额度满：文案带上 51/50", "51" in (g["message"] or "") and "50" in (g["message"] or ""),
       g["message"])
 

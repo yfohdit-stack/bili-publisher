@@ -29,10 +29,27 @@
     return d.getTime();
   }
 
+  // B站定时发布的硬上限：发布时间最多 15 天，超过 B站直接拒收。
+  // 本地定时是程序自己候着到点再上传，不受这条限制。前端留 5 分钟余量，
+  // 免得「正好第 15 天」在提交时因秒差被后端判超限。
+  const BILI_SCHEDULE_MAX_DAYS = 15;
+  const BILI_SCHEDULE_MARGIN_MS = 5 * 60 * 1000;
+
+  function scheduleModeValue() {
+    const el = $("scheduleMode");
+    return (el && el.value) || "local";
+  }
+
+  function biliScheduleMaxTs() {
+    return Date.now() + BILI_SCHEDULE_MAX_DAYS * 86400000 - BILI_SCHEDULE_MARGIN_MS;
+  }
+
   function syncPublishAtMin() {
     const el = $("publishAt");
     if (!el) return;
     el.min = toLocalInputValue(nextMinuteTs());
+    // 选 B站定时才卡 15 天；本地定时清掉上限，想排多远排多远
+    el.max = scheduleModeValue() === "local" ? "" : toLocalInputValue(biliScheduleMaxTs());
   }
 
   // 选中的时刻是否合法（必须晚于当前时间）
@@ -42,6 +59,8 @@
     const at = new Date(el.value).getTime();
     if (!Number.isFinite(at)) return "定时发布时间格式不正确，请重新选择";
     if (at <= Date.now()) return "定时发布时间必须晚于当前时间，请重新选择";
+    if (scheduleModeValue() !== "local" && at > biliScheduleMaxTs())
+      return "B站定时发布最多只能设 " + BILI_SCHEDULE_MAX_DAYS + " 天，请改早一点，或把「定时方式」改为「本地到点自动上传」";
     return "";
   }
 
@@ -79,7 +98,15 @@
     pauseReason: "",       // "" | manual | quota | rate | cover：额度满/封面拒收时是「等待」而非「停工」
     quotaResumeAt: 0,      // 额度预计腾出空位/解封的时刻，用于倒计时
     coverResumeAt: 0,      // 封面被拒收后自动重试的时刻，用于倒计时
-    quotaBanUntil: 0,      // 24h 投稿封禁截止（额度归零）时刻
+    quotaBanUntil: 0,      // 当前账号 24h 投稿封禁截止时刻
+    accountPauseReason: "", // 当前账号独立自动等待原因："" | quota | cover
+    accountPauseError: "",  // 当前账号独立封禁/满额提示文案（如 137022）
+    accountRateUntil: 0,    // 当前账号接口限流冷却截止时刻
+    accountWindowUntil: 0,  // v132：当前账号 10 分钟投稿窗口腾出名额的时刻（节流，不是封禁）
+    windowUsed: 0,          // 窗口内已用名额（篇）
+    windowLimit: 10,        // 窗口容量
+    windowSecs: 600,        // 窗口时长（秒）
+    blockedAccounts: {},    // 各账号独立的等待/封禁/冷却快照
     rateUntil: 0,          // 接口限流冷却截止时刻
     rateWait: 0,           // 冷却总时长，用于进度条
     quotaToast: false,
@@ -262,11 +289,7 @@
     state.templates = r.templates || [];
     state.tasks = r.tasks || [];
     state.paused = !!(r.queue && r.queue.paused);
-    state.pauseReason = (r.queue && r.queue.pause_reason) || "";
-    state.quotaResumeAt = Number((r.queue && r.queue.quota_resume_at) || 0);
-    state.coverResumeAt = Number((r.queue && r.queue.cover_resume_at) || 0);
-    state.quotaBanUntil = Number((r.queue && r.queue.quota_ban_until) || 0);
-    state.rateUntil = (r.queue && r.queue.rate_until) || 0;
+    syncQueueState(r.queue);
     state.rateWait = (r.queue && r.queue.rate_wait) || 0;
     if (r.autopost) state.autopost = r.autopost;
     renderApStatus();
@@ -525,6 +548,37 @@
     return s >= 120 ? Math.ceil(s / 60) + " 分钟" : s + " 秒";
   }
 
+  function syncQueueState(q) {
+    q = q || {};
+    state.paused = !!q.paused;
+    state.pauseReason = q.pause_reason || "";
+    state.quotaResumeAt = Number(q.quota_resume_at || 0);
+    state.coverResumeAt = Number(q.cover_resume_at || 0);
+    state.quotaBanUntil = Number(q.quota_ban_until || 0);
+    state.accountPauseReason = q.account_pause_reason || "";
+    state.accountPauseError = q.account_pause_error || "";
+    state.accountRateUntil = Number(q.account_rate_until || 0);
+    state.accountWindowUntil = Number(q.account_window_until || 0);
+    state.windowUsed = Number(q.window_used || 0);
+    state.windowLimit = Number(q.window_limit || 10);
+    state.windowSecs = Number(q.window_secs || 600);
+    state.blockedAccounts = (q.blocked_accounts && typeof q.blocked_accounts === "object")
+      ? q.blocked_accounts : {};
+    state.rateUntil = Number(q.rate_until || 0);
+    if (q.rate_wait !== undefined) state.rateWait = Number(q.rate_wait || 0);
+  }
+
+  // 当前生效账号的可读名：横幅/顶栏提示都要点名是哪个号出的问题，
+  // 只写「当前账号」时多账号场景根本分不清是谁被封了。
+  function activeAccountLabel() {
+    const id = state.activeAccount || "";
+    const list = state.accounts || [];
+    let a = id ? list.find(function (x) { return x.id === id; }) : null;
+    if (!a || !a.uname) a = list.find(function (x) { return x.active; }) || a;
+    if (a && a.uname) return a.uname;
+    return id ? String(id).slice(0, 10) : "当前账号";
+  }
+
   function renderRateBanner() {
     const box = $("rateBanner");
     if (!box) return;
@@ -537,6 +591,9 @@
     // 既不能盖掉「暂停中 / 需人工恢复」的横幅，也不能承诺「预计 X 后自动继续投稿」。
     const cool = left > 0 ? humanWait(left) : "";
     const coolTail = cool ? "（另有账号仍在限流冷却，约 " + cool + "后解除）" : "";
+    // v131.2：单账号类提示一律点名账号，避免「当前账号」看不出是哪个号
+    const who = "账号「" + activeAccountLabel() + "」";
+    // v130：全局人工/保护暂停优先；否则再看「当前激活账号」自己的封禁/额度/封面冷却（互不影响其它账号）
     if (state.paused) {
       const reason = state.pauseReason || "";
       box.hidden = false;
@@ -549,66 +606,87 @@
         $("rateFill").style.width = "0%";
         return;
       }
-      if (reason === "cover") {
-        // 封面被B站拒收：整条队列暂停 5 分钟自动重试，不是停工，也不消耗重试次数
-        box.dataset.mode = "quota";
-        const at = Number(state.coverResumeAt || 0);
-        $("rateTitle").textContent = "封面被 B站 拒收 · 队列暂停中";
-        $("rateText").textContent = "封面校验未通过，整条队列暂停 5 分钟（当前 " + n + " 个稿件在队列里，"
-          + "不会因此消耗重试次数）。"
-          + (at > now ? "预计 " + humanWait(at - now) + "后自动重试。" : "正在恢复队列并重试…")
-          + "若反复被拒，多半是封面文件本身格式不对，换一张图更稳；"
-          + "同一稿件连续 3 次被拒会自动判失败，队列随即继续投其它稿件。"
-          + coolTail;
-        $("rateFill").style.width = "100%";
-        return;
-      }
-      if (reason === "quota") {
-        // 两种等待：n+1 触发的 24h 封禁（必须等额度归零）与刚好满 n（等一篇滑出）
-        const ra = Number(state.quotaResumeAt || 0);
-        const ban = Number(state.quotaBanUntil || 0);
-        const banned = ban > now;
-        box.dataset.mode = banned ? "ban" : "quota";
-        const remain = ra > now ? "预计 " + humanWait(ra - now) + "后" : "正在复查额度，";
-        if (banned) {
-          $("rateTitle").textContent = "24h 投稿封禁中 · 稿件排队中";
-          $("rateText").textContent = "投稿数已达上限 +1，触发 B站 24h 投稿封禁：封禁期内即使额度下降也不能投稿，"
-            + "需等额度归零后自动解封。当前 " + n + " 个稿件在队列中，仍可继续添加；"
-            + remain + "自动解封并继续投稿，不会重投、无需人工值守。" + coolTail;
-        } else {
-          $("rateTitle").textContent = "24h 投稿额度已满 · 稿件排队中";
-          $("rateText").textContent = "当前 " + n + " 个稿件在队列中，仍可继续添加。"
-            + remain + "腾出空位，队列会自动继续投稿，不会重投、无需人工点「继续队列」。" + coolTail;
-        }
-        $("rateFill").style.width = "100%";
-        return;
-      }
-      // v108：任何原因的暂停都要有横幅——手动暂停 / 重启沿用如果只在队列页
-      // 显示一个小标签，用户很容易以为「队列在跑但没动」。
       box.dataset.mode = "manual";
       if (reason === "boot") {
         $("rateTitle").textContent = "队列在重启后保持暂停";
         $("rateText").textContent = "程序启动时沿用了上次的暂停状态，投稿不会自动开始；"
           + "确认无误后点「继续队列」。当前 " + n + " 个稿件在队列中。" + coolTail;
       } else {
-        $("rateTitle").textContent = "队列已暂停 · 稿件排队中";
-        $("rateText").textContent = "投稿已暂停，队列不会再往下投；当前 " + n + " 个稿件保持排队。"
+        $("rateTitle").textContent = "队列已暂停（全局）· 稿件排队中";
+        $("rateText").textContent = "投稿已全局暂停，所有账号都不会往下投；当前 " + n + " 个稿件保持排队。"
           + "点「继续队列」立即恢复，稿件不会重投。" + coolTail;
       }
       $("rateFill").style.width = "0%";
       return;
     }
-    if (left > 0) {
-      // 只有队列没暂停时，冷却才真的会「到点自动继续」——这时才允许承诺
+
+    const accReason = state.accountPauseReason || "";
+    const coverAt = Number(state.coverResumeAt || 0);
+    if (accReason === "cover" || coverAt > now) {
+      box.hidden = false;
+      box.dataset.mode = "quota";
+      $("rateTitle").textContent = who + "封面被 B站 拒收 · 冷却中";
+      $("rateText").textContent = who + "封面校验未通过，暂停 5 分钟后自动重试（不影响其它账号继续投稿）。"
+        + (coverAt > now ? "预计 " + humanWait(coverAt - now) + "后自动重试。" : "正在恢复并重试…")
+        + "同一稿件连续 3 次被拒会自动判失败，不会阻塞其它稿件。";
+      $("rateFill").style.width = "100%";
+      return;
+    }
+
+    const ra = Number(state.quotaResumeAt || 0);
+    const ban = Number(state.quotaBanUntil || 0);
+    const banned = ban > now;
+    if (accReason === "quota" || banned || ra > now) {
+      box.hidden = false;
+      box.dataset.mode = banned ? "ban" : "quota";
+      const remain = ra > now ? "预计 " + humanWait(ra - now) + "后" : "正在复查额度，";
+      if (banned) {
+        const customErr = state.accountPauseError || "";
+        const is137022 = customErr.includes("137022") || customErr.includes("投稿过于频繁");
+        $("rateTitle").textContent = is137022
+          ? who + "触发 137022 投稿封禁 · 排队等待中"
+          : who + "24h 投稿封禁中 · 排队等待中";
+        $("rateText").textContent = (is137022
+          ? "投稿接口返回 137022（投稿过于频繁），" + who + "已触发 24h 投稿封禁，需等待最新稿件过 24 小时后自动恢复。"
+          : who + "已触发 B站 24h 投稿封禁，封禁期内即使额度下降也不能投稿，需等额度归零后自动解封。")
+          + remain + "自动恢复该账号投稿（不影响其它账号继续投稿）。";
+      } else {
+        $("rateTitle").textContent = who + "24h 投稿额度已满 · 排队中";
+        $("rateText").textContent = who + "的稿件继续排队，" + remain
+          + "腾出空位后自动继续投稿（不影响其它账号继续投稿）。";
+      }
+      $("rateFill").style.width = "100%";
+      return;
+    }
+
+    const accLeft = Number(state.accountRateUntil || 0) - now;
+    if (accLeft > 0) {
       box.hidden = false;
       box.dataset.mode = "rate";
       const longWait = wait >= 300;
       $("rateTitle").textContent = longWait
-        ? "B站上传额度受限（10 分钟内投稿过多）"
-        : "B站封面接口请求过频";
-      $("rateText").textContent = "预计 " + humanWait(left) + "后自动继续投稿，稿件保持排队、不会重投"
-        + (longWait ? "；若反复触发，请稍后再点「继续队列」。" : "。");
-      $("rateFill").style.width = Math.min(100, Math.max(2, (left / wait) * 100)) + "%";
+        ? who + "上传额度受限（10 分钟内投稿过多）"
+        : who + "封面接口请求过频";
+      $("rateText").textContent = who + "预计 " + humanWait(accLeft)
+        + "后自动恢复投稿（不影响其它账号继续投稿）。";
+      $("rateFill").style.width = Math.min(100, Math.max(2, (accLeft / wait) * 100)) + "%";
+      return;
+    }
+
+    // v132：10 分钟投稿窗口节流。既不是封禁也不是额度满，但队列会停在「排队中」，
+    // 横幅此前完全不出现，看起来像卡死；这里明确说出「在等什么、等多久」。
+    const winAt = Number(state.accountWindowUntil || 0);
+    if (winAt > now && n > 0) {
+      const used = Number(state.windowUsed || 0);
+      const cap = Number(state.windowLimit || 10);
+      const mins = Math.max(1, Math.round(Number(state.windowSecs || 600) / 60));
+      box.hidden = false;
+      box.dataset.mode = "window";
+      $("rateTitle").textContent = who + "10 分钟投稿窗口已满 · 排队等待中";
+      $("rateText").textContent = who + "最近 " + mins + " 分钟已投 " + used + " 篇（窗口上限 " + cap
+        + " 篇），为避免 B站 频率风控暂停投稿，约 " + humanWait(winAt - now)
+        + "后最早一篇滑出窗口，队列会自动继续投稿（不影响其它账号）。";
+      $("rateFill").style.width = Math.min(100, Math.max(2, (used / Math.max(1, cap)) * 100)) + "%";
       return;
     }
     box.hidden = true;
@@ -641,11 +719,7 @@
       state.tasks = r.tasks || [];
       if (r.quota) { state.quota = r.quota; renderQuota(); }
       state.paused = !!(r.queue && r.queue.paused);
-      state.pauseReason = (r.queue && r.queue.pause_reason) || "";
-      state.quotaResumeAt = Number((r.queue && r.queue.quota_resume_at) || 0);
-      state.coverResumeAt = Number((r.queue && r.queue.cover_resume_at) || 0);
-      state.quotaBanUntil = Number((r.queue && r.queue.quota_ban_until) || 0);
-      state.rateUntil = (r.queue && r.queue.rate_until) || 0;
+      syncQueueState(r.queue);
       state.rateWait = (r.queue && r.queue.rate_wait) || 0;
       renderRateBanner();
       renderTasks(r.counts);
@@ -741,11 +815,14 @@
           : "")
       : "";
     const banUntil = Number(q.quota_ban_until || state.quotaBanUntil || 0);
-    chip.title = (parts ? "近 24 小时投稿：" + parts + "。" : "") + conf
+    const qWho = "账号「" + activeAccountLabel() + "」";
+    chip.title = (parts ? qWho + "近 24 小时投稿：" + parts + "。" : "")
+      + conf
       + (q.ok ? "点击重新统计"
         : (banUntil > Date.now() / 1000
-          ? "已达上限+1，24h 投稿封禁中：额度归零前不能投稿，新稿仍可排队"
-          : "额度已满：新投稿仍可加入队列，额度恢复后自动继续"));
+          ? (q.error ? qWho + q.error
+                     : qWho + "24h 投稿封禁中：解封前不能投稿，新稿仍可排队（不影响其它账号）")
+          : qWho + "额度已满：新投稿仍可加入队列，额度恢复后自动继续"));
     syncOverview();
   }
 
@@ -1859,8 +1936,17 @@
             ? '<img src="/api/proxy/cover?u=' + encodeURIComponent(a.face) + '" alt="" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\'">' +
               '<span class="avatar-fallback" style="display:none">' + initial + "</span>"
             : '<span class="avatar-fallback">' + initial + "</span>";
-          const ops = a.active ? '<span class="pill ok">当前</span>'
-                               : '<span class="acc-hint">点击切换</span>';
+          const blk = (state.blockedAccounts || {})[a.id];
+          const nowSec = Date.now() / 1000;
+          let blkBadge = "";
+          if (blk) {
+            if (Number(blk.ban_until || 0) > nowSec) blkBadge = '<span class="pill warn">封禁中</span>';
+            else if (blk.reason === "quota") blkBadge = '<span class="pill warn">额度满</span>';
+            else if (blk.reason === "window" || Number(blk.window_until || 0) > nowSec) blkBadge = '<span class="pill warn">节流等待</span>';
+            else if (blk.reason === "cover" || Number(blk.rate_until || 0) > nowSec) blkBadge = '<span class="pill warn">冷却中</span>';
+          }
+          const ops = blkBadge + (a.active ? '<span class="pill ok">当前</span>'
+                               : '<span class="acc-hint">点击切换</span>');
           const del = items.length > 1
             ? '<button class="link-btn danger" data-remove="' + esc(a.id) + '">删除</button>' : "";
           // 整行可点：不用去点右边的小按钮，点行内任意位置即切换
@@ -1923,7 +2009,8 @@
       state.accounts = r.accounts || [];
       state.activeAccount = r.active || id || "";
       if (r.quota) state.quota = r.quota;
-      renderAccount(); renderAccounts(); renderQuota();
+      if (r.queue) syncQueueState(r.queue);
+      renderAccount(); renderAccounts(); renderQuota(); renderRateBanner();
       // 概览数字属于账号：立刻作废并重取，避免还把上一个号的数字留在页面上
       refreshOverview("switch");
       loadMsgUnread(true);
@@ -2489,8 +2576,8 @@
         const manualHold = state.paused && state.pauseReason === "manual";
         const banned = Number(state.quotaBanUntil || 0) > Date.now() / 1000;
         const why = banned
-          ? "当前处于 24h 投稿封禁，需等额度归零后自动解封"
-          : "当前 24h 额度已满，稿件排队等候";
+          ? "账号「" + activeAccountLabel() + "」处于 24h 投稿封禁，需等额度归零后自动解封"
+          : "账号「" + activeAccountLabel() + "」24h 额度已满，稿件排队等候";
         toast("已加入队列 " + queued + " 个任务；" + why
           + (manualHold
             ? "；队列当前是人工暂停，点「继续队列」后才会自动继续"
@@ -2828,7 +2915,16 @@
     $("publishAt").addEventListener("change", () => {
       const err = publishAtError();
       if (!err) return;
-      toast(err + "（最早可选 " + ($("publishAt").min || "").replace("T", " ") + "）", "err", 4400);
+      const first = ($("publishAt").min || "").replace("T", " ");
+      const last = scheduleModeValue() === "local"
+        ? "" : "，最晚可选 " + ($("publishAt").max || "").replace("T", " ");
+      toast(err + "（最早可选 " + first + last + "）", "err", 4400);
+    });
+    // 切「定时方式」会改变可填范围：B站定时 15 天上限，本地定时不限，立刻重算并复检
+    $("scheduleMode").addEventListener("change", () => {
+      syncPublishAtMin();
+      const err = publishAtError();
+      if (err && $("publishAt").value) toast(err, "err", 4400);
     });
     // 模板
     $("tplSelect").addEventListener("change", async (e) => {

@@ -451,6 +451,7 @@ a { color: inherit; }
 .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); }
 .pill.ok { background: var(--green-soft); color: #1c7a52; border-color: #c9e8da; }
 .pill.no { background: var(--red-soft); color: var(--red); border-color: #f3c9c6; }
+.pill.warn { background: #fff7e6; color: #b45309; border-color: #fde68a; }
 
 .toast-wrap { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .toast {
@@ -1277,6 +1278,7 @@ body {
 [data-theme="dark"] .tag-add { background: var(--pink-soft); color: var(--pink); }
 [data-theme="dark"] .pill.ok { background: var(--green-soft); color: #6ee7a8; }
 [data-theme="dark"] .pill.no { background: var(--red-soft); color: #ff9a94; }
+[data-theme="dark"] .pill.warn { background: rgba(245, 158, 11, .16); color: #fbbf24; border-color: rgba(245, 158, 11, .35); }
 [data-theme="dark"] .acc-row.active { background: var(--surface-3); }
 [data-theme="dark"] .suggest-item:hover,
 [data-theme="dark"] .suggest-item:focus { background: var(--surface-3); }
@@ -1517,9 +1519,19 @@ body { font-family: var(--font-sans); background: var(--bg); color: var(--ink); 
 .wb-grid { display: grid; grid-template-columns: 404px minmax(0, 1fr); gap: 20px; align-items: start; }
 /* v79 五视图：工作台=居中投稿表单；队列/全部稿件=队列卡片；模板/日志=独立区 */
 /* 工作台：日志分离后收成一个居中的聚焦列，避免表单被拉得过宽 */
-body[data-view="workbench"] .shell > .view-head,
-body[data-view="workbench"] .shell > .stat-strip,
-body[data-view="workbench"] .shell > .wb-grid { max-width: 880px; margin-left: auto; margin-right: auto; }
+/* v131.6：内容列统一向工作台看齐。此前只有工作台收窄（880），队列/日志/模板整宽 1604、
+   消息中心 1040、自动投稿卡片 880，切页时左边缘在几个位置来回跳。现在所有视图的
+   标题/概览/正文共用同一条栅格（880 / ≥1400 1180 / ≥1800 1400），横幅与面包屑保持 shell 整宽。 */
+.shell > .view-head,
+.shell > .stat-strip,
+.shell > .wb-grid,
+.shell > .view-templates,
+.shell > .view-autopost,
+.shell > .view-messages,
+.shell > .view-logs,
+.shell > .rate-banner { max-width: 880px; margin-left: auto; margin-right: auto; }
+/* v131.7：横幅跟内容走同一条线（此前 shell 整宽，比内容左右各宽一截） */
+.shell > .rate-banner { margin: 0 auto 16px; }
 body[data-view="workbench"] .wb-grid { grid-template-columns: minmax(0, 1fr); }
 body[data-view="workbench"] .rcol { display: none; }
 body[data-view="workbench"] .lcol {
@@ -1539,8 +1551,7 @@ body[data-view="logs"] .shell > .stat-strip { display: none; }
    真正的消息列表被挤到 1600px 以下。补上隐藏 + 与工作台一致的居中收窄。 */
 body[data-view="messages"] .shell > .wb-grid,
 body[data-view="messages"] .shell > .stat-strip { display: none; }
-body[data-view="messages"] .shell > .view-head,
-body[data-view="messages"] .shell > .view-messages { max-width: 1040px; margin-left: auto; margin-right: auto; }
+/* v131.6：消息中心不再单独 1040，跟随全站栅格 */
 /* 工作台概览条展示B站数据，顶栏保留额度胶囊显示 */
 
 /* 卡片统一 */
@@ -1708,9 +1719,14 @@ body[data-view="messages"] .shell > .view-messages { max-width: 1040px; margin-l
   .shell { max-width: 1640px; padding-left: 32px; padding-right: 32px; }
 
   /* 2) 工作台：三块（标题 / 概览 / 表单）从 880 放宽到 1180，仍居中保持聚焦 */
-  body[data-view="workbench"] .shell > .view-head,
-  body[data-view="workbench"] .shell > .stat-strip,
-  body[data-view="workbench"] .shell > .wb-grid { max-width: 1180px; }
+  .shell > .view-head,
+  .shell > .stat-strip,
+  .shell > .wb-grid,
+  .shell > .view-templates,
+  .shell > .view-autopost,
+  .shell > .view-messages,
+  .shell > .view-logs,
+  .shell > .rate-banner { max-width: 1180px; }
 
   /* 3) 投稿表单两列栅格：短字段成对并排，长字段跨整行 */
   body[data-view="workbench"] .compose-body {
@@ -1779,9 +1795,14 @@ body[data-view="messages"] .shell > .view-messages { max-width: 1040px; margin-l
 
 @media (min-width: 1800px) {
   .shell { max-width: 1780px; padding-left: 40px; padding-right: 40px; }
-  body[data-view="workbench"] .shell > .view-head,
-  body[data-view="workbench"] .shell > .stat-strip,
-  body[data-view="workbench"] .shell > .wb-grid { max-width: 1400px; }
+  .shell > .view-head,
+  .shell > .stat-strip,
+  .shell > .wb-grid,
+  .shell > .view-templates,
+  .shell > .view-autopost,
+  .shell > .view-messages,
+  .shell > .view-logs,
+  .shell > .rate-banner { max-width: 1400px; }
   .stat-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
   /* 列表三列 */
@@ -1825,6 +1846,14 @@ body[data-view="queue"] .task .thumb {
 [data-theme="dark"] .rate-banner { background: #3a2f1c; border-color: #5a4726; color: #f0cf90; }
 [data-theme="dark"] .rate-track { background: rgba(240, 207, 144, .16); }
 
+/* v132：10 分钟窗口节流——不是故障，用琥珀色区分于蓝色额度满与红色封禁 */
+.rate-banner[data-mode="window"] { background: #fff7e8; border-color: #f0d9ae; color: #7a5414; }
+.rate-banner[data-mode="window"] .rate-ico { background: #d99a2b; }
+.rate-banner[data-mode="window"] .rate-track { background: rgba(122, 84, 20, .14); }
+.rate-banner[data-mode="window"] .rate-track i { background: #d99a2b; }
+[data-theme="dark"] .rate-banner[data-mode="window"] { background: #3a2f18; border-color: #6b5424; color: #f0d9ae; }
+[data-theme="dark"] .rate-banner[data-mode="window"] .rate-track { background: rgba(240, 217, 174, .16); }
+
 /* 24h 额度已满（v97）：不是故障，是「排队等候」，用信息蓝与限流的橙黄区分 */
 .rate-banner[data-mode="quota"] { background: #eef5ff; border-color: #c9dcfb; color: #24497f; }
 .rate-banner[data-mode="quota"] .rate-ico { background: #4b83d6; }
@@ -1854,7 +1883,7 @@ body[data-view="queue"] .task .thumb {
 .ap-rule-head .ap-r-del { flex: 0 0 auto; color: #d9534f; }
 [data-theme="dark"] .ap-rule { border-color: #3a3d44; }
 /* 自动投稿独立视图（v113）：与模板页同宽居中，两张卡片上下排 */
-.view-autopost { display: block; max-width: 880px; margin-left: auto; margin-right: auto; }
+.view-autopost { display: block; }
 .view-autopost .ap-card { margin-bottom: 14px; }
 .view-autopost .ap-body { padding: 14px 18px 16px; }
 .view-autopost .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

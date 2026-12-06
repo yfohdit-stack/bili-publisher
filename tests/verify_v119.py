@@ -192,7 +192,10 @@ sel_text = "".join(m.group(1) + "\n" for m in re.finditer(r"([^{}]+)\{", css_nc)
 classes = set(re.findall(r"\.([A-Za-z_][\w-]*)", sel_text))
 hay = html + "\n" + js
 unused = sorted(c for c in classes if not re.search(r"(?<![\w-])" + re.escape(c) + r"(?![\w-])", hay))
-check("CSS 没有新的无引用 class", set(unused) <= {"lv-error", "lv-success", "lv-warn"}, "、".join(unused))
+# lv-* 由 level 拼接；k-at/k-chat/k-reply 由 app.js 的 'k-' + kind 动态拼接
+check("CSS 没有新的无引用 class",
+      set(unused) <= {"lv-error", "lv-success", "lv-warn", "k-at", "k-chat", "k-reply"},
+      "、".join(unused))
 
 # 过时的 UI 回归脚本已删除（断言早期概览条 / ?v=104，对当前页面必然失败）
 gone_ui = [f for f in ("verify_ui_v89.py", "verify_ui_v90.py", "verify_ui_v96.py")

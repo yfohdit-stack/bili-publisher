@@ -121,7 +121,7 @@ check("封面暂停推送带账号", cover_push and "【账号：主号A】" in 
       str(cover_push))
 check("封面暂停也说明 5 分钟后重试",
       cover_push and "5 分钟后自动重试" in cover_push[0]["text"], str(cover_push))
-worker._cover_until = time.time() - 1
+worker._cover_until["acc_a"] = time.time() - 1
 PUSHED.clear()
 check("封面恢复放行", worker._maybe_resume_cover(time.time()))
 resume_push = [p for p in PUSHED if p["event"] == "resume"]
@@ -137,7 +137,7 @@ app_js = open(os.path.join(BASE, "web", "app.js"), encoding="utf-8").read()
 css = open(os.path.join(BASE, "web", "style.css"), encoding="utf-8").read()
 html = open(os.path.join(BASE, "web", "index.html"), encoding="utf-8").read()
 server_py = open(os.path.join(BASE, "app", "server.py"), encoding="utf-8").read()
-check("有兜底暂停分支（手动/重启）", "队列已暂停 · 稿件排队中" in app_js)
+check("有兜底暂停分支（手动/重启）", "队列已暂停（全局）· 稿件排队中" in app_js)
 check("限流暂停有专门文案", "连续触发 B站 限流 · 队列已暂停" in app_js)
 check("重启沿用暂停有提示", "队列在重启后保持暂停" in app_js)
 check("手动暂停用中性灰样式", '[data-mode="manual"]' in css)
